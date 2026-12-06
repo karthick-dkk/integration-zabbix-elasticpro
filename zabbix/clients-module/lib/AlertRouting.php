@@ -345,8 +345,9 @@ class AlertRouting {
 	 * saying so. Nothing is deleted. A group or account already that way is not written again.
 	 *
 	 * The account is disabled through its group, the way Zabbix 7.0 disables a user. Should its own
-	 * group be gone (deleted by hand), it is put in a user group whose users are disabled — the
-	 * first such group Zabbix has, "Disabled" on a stock install — beside the groups it is in.
+	 * group be gone (deleted by hand), it is put in a user group whose users are disabled — "Disabled"
+	 * on a stock install, else the first such group that is not another client's kept DL group —
+	 * beside the groups it is in.
 	 */
 	private static function disableAccounts(string $client, ?array $group, ?array $user): array {
 		$said = [];
@@ -361,8 +362,14 @@ class AlertRouting {
 		$update = ['userid' => $user['userid'], 'surname' => self::SURNAME.' (disabled '.date('Y-m-d').': DL routing removed)'];
 		$in = array_map('strval', array_column($user['usrgrps'] ?? [], 'usrgrpid'));
 		if ($group === null || !in_array((string) $group['usrgrpid'], $in, true)) {
-			$off = API::UserGroup()->get(['output' => ['usrgrpid', 'name'], 'filter' => ['users_status' => GROUP_STATUS_DISABLED],
-				'sortfield' => 'usrgrpid', 'limit' => 1])[0] ?? null;
+			// Never another client's kept DL group: turning that client's routing on again would
+			// enable this account with it, and with that client's rights.
+			$groups = array_values(array_filter(API::UserGroup()->get(['output' => ['usrgrpid', 'name'],
+				'filter' => ['users_status' => GROUP_STATUS_DISABLED], 'sortfield' => 'usrgrpid']) ?: [],
+				fn($g) => strncmp((string) $g['name'], self::NAME_PREFIX, strlen(self::NAME_PREFIX)) !== 0
+					&& strncmp((string) $g['name'], self::LEGACY_NAME_PREFIX, strlen(self::LEGACY_NAME_PREFIX)) !== 0));
+			$stock = array_values(array_filter($groups, fn($g) => $g['name'] === 'Disabled'));
+			$off = $stock[0] ?? $groups[0] ?? null;
 			if ($off === null) {
 				$said[] = _s('The DL account "%1$s" could not be disabled: it is in no group of its own, and Zabbix has no user group whose users are disabled. Disable it by hand in Users → Users.', (string) $user['username']);
 				return $said;

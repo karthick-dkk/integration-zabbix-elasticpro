@@ -1561,13 +1561,16 @@ namespace Modules\EpClients\Test {
 	check('the account is enabled, its surname back', \Zbx::userEnabled($uid) && \Zbx::$users[$uid]['surname'] === 'cluster DL');
 	check('the group has its rights back, the action is enabled', (int) \Zbx::$usergroups[$ug]['users_status'] === GROUP_STATUS_ENABLED
 		&& \Zbx::$usergroups[$ug]['hostgroup_rights'] === [['id' => $dlGroup, 'permission' => PERM_READ]] && (int) \Zbx::$actions[$aid]['status'] === ACTION_STATUS_ENABLED);
-	// Its own group deleted by hand in Zabbix: the account goes into a group whose users are disabled.
+	// Its own group deleted by hand in Zabbix: the account goes into a group whose users are disabled —
+	// never another client's kept DL group (older, so first by id), which would enable it with that client.
+	$otherKept = \Zbx::addUserGroup('ElasticPro: other', GROUP_STATUS_DISABLED);
 	$disabledGroup = \Zbx::addUserGroup('Disabled', GROUP_STATUS_DISABLED);
 	unset(\Zbx::$usergroups[$ug]);
 	\Zbx::$users[$uid]['usrgrps'] = [];
 	AlertRouting::sync('acme', $dlGroup, $off, '1', false);
 	check('with no group of its own, it is put in the Disabled group and so disabled', !\Zbx::userEnabled($uid)
 		&& in_array($disabledGroup, array_column(\Zbx::$users[$uid]['usrgrps'], 'usrgrpid'), true) && isset(\Zbx::$users[$uid]));
+	check('and not in another client\'s kept DL group', !in_array($otherKept, array_column(\Zbx::$users[$uid]['usrgrps'], 'usrgrpid'), true));
 
 	/* ---------------- tidy up ---------------- */
 	foreach (glob($dir.'/backups/*.json') ?: [] as $f) { unlink($f); }
