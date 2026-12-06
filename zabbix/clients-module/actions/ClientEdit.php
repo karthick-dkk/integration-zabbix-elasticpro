@@ -151,7 +151,7 @@ class ClientEdit extends Base {
 			'errors' => $errors,
 			'cloned_from' => $clonedFrom,
 			'can_write' => $c->canWrite(),
-			// Decommission, Restore and Delete for good stay an admin's.
+			// Decommission, Restore and Remove client stay an admin's.
 			'can_remove' => $c->canRemove(),
 			'write_note' => $c->writeNote(),
 			'done' => $done

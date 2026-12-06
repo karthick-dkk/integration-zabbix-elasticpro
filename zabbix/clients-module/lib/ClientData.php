@@ -4,6 +4,8 @@ namespace Modules\EpClients\Lib;
 
 use API;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * The clients and their servers, read one way for every report that lists them: Client resources,
  * and Top hosts, which ranks the same servers. Two readings would drift — a decommissioned client
@@ -35,11 +37,13 @@ class ClientData {
 		}
 		// Every template the mapping answers to counts: a site that renamed it and has hosts on
 		// both the old name and the new one sees all of its clients, not whichever sorted first.
-		$options = ['output' => ['hostid', 'name', 'maintenance_status'], 'templateids' => array_column($templates, 'templateid'), 'preservekeys' => true];
+		$options = ['output' => ['hostid', 'name', 'maintenance_status'], 'templateids' => array_column($templates, 'templateid'),
+			'selectTags' => ['tag', 'value'], 'preservekeys' => true];
 		if ($groupids) {
 			$options['groupids'] = getSubGroups($groupids);
 		}
-		$masters = API::Host()->get($options);
+		// A removed client's master host is kept, disabled and tagged (Removed): it is no client.
+		$masters = Removed::inUse(API::Host()->get($options) ?: []);
 		$macros = [];
 		if ($masters) {
 			foreach (API::UserMacro()->get(['output' => ['hostid', 'macro', 'value'], 'hostids' => array_keys($masters)]) ?: [] as $m) {
@@ -106,6 +110,10 @@ class ClientData {
 		$out = [];
 		$want = [];
 		foreach ($hosts as $hostid => $h) {
+			// A server ElasticPro removed stays in its groups, disabled: it is not one of the client's.
+			if (Removed::isRemoved($h)) {
+				continue;
+			}
 			$gn = array_column($h['hostgroups'], 'name');
 			$client = array_values(array_intersect($names, $gn))[0] ?? null;
 			if ($client === null) {

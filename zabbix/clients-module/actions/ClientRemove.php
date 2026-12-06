@@ -6,9 +6,10 @@ use Exception;
 use Modules\EpClients\Lib\{Reconciler, WriteCheck};
 
 /**
- * Delete a decommissioned client for good: the hosts this page made for it, with their history,
- * after a backup. Only a decommissioned client, and only when its name is typed to confirm. Hosts
- * made by hand and the host group stay.
+ * Remove a decommissioned client: the hosts this page made for it are disabled and kept, with
+ * their history, tagged elasticpro:removed (Reconciler::remove) — nothing is deleted — after a
+ * backup. Only a decommissioned client, and only when its name is typed to confirm. Hosts made by
+ * hand and the host group stay as they are. Adding the client again takes its hosts back.
  */
 class ClientRemove extends Base {
 
@@ -21,26 +22,26 @@ class ClientRemove extends Base {
 		$rec = $this->rec();
 		try {
 			if ($this->lifecycle()->status($client) !== 'decommissioned') {
-				throw new Exception(_('Only a decommissioned client can be deleted for good: disable it, then decommission it.'));
+				throw new Exception(_('Only a decommissioned client can be removed: disable it, then decommission it.'));
 			}
 			if (trim((string) $this->getInput('confirm', '')) !== $client) {
-				throw new Exception(_s('Type the client\'s name, %1$s, to delete it for good.', $client));
+				throw new Exception(_s('Type the client\'s name, %1$s, to remove it.', $client));
 			}
-			// The hosts remove() deletes. noteChange() syncs no alert routing for a client that is gone.
+			// The hosts remove() disables. noteChange() syncs no alert routing for a client that is gone.
 			$now = $rec->current($client);
-			$deleted = array_filter(WriteCheck::hostsOf($now), fn($id) => self::managed($now, (string) $id), ARRAY_FILTER_USE_KEY);
-			$this->refuseUnlessAllowed(WriteCheck::forHosts($client, $deleted, null, [], null));
-			$this->backup('Delete '.$client);
+			$removed = array_filter(WriteCheck::hostsOf($now), fn($id) => self::managed($now, (string) $id), ARRAY_FILTER_USE_KEY);
+			$this->refuseUnlessAllowed(WriteCheck::forHosts($client, $removed, null, [], null));
+			$this->backup('Remove '.$client);
 			$rec->remove($client);
-			$this->noteChange($client, 'deleted for good');
-			$this->toList(_s('Client "%1$s" deleted for good', $client), $rec->done());
+			$this->noteChange($client, 'removed');
+			$this->toList(_s('Client "%1$s" removed: its hosts are disabled and kept, with their history', $client), $rec->done());
 		}
 		catch (Exception $e) {
-			$this->toList(_s('Client "%1$s" was not deleted', $client), $rec->done(), true, $e->getMessage());
+			$this->toList(_s('Client "%1$s" was not removed', $client), $rec->done(), true, $e->getMessage());
 		}
 	}
 
-	/** Whether remove() deletes this host: one this page made (Reconciler::isManaged). */
+	/** Whether remove() disables this host: one this page made (Reconciler::isManaged). */
 	private static function managed(array $now, string $hostid): bool {
 		foreach (array_merge(array_filter([$now['master'], $now['cluster'], $now['ulm']]), array_values($now['machines'])) as $h) {
 			if ((string) $h['hostid'] === $hostid) {

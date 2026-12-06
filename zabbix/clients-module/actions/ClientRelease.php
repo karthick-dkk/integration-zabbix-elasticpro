@@ -8,8 +8,8 @@ use Modules\EpClients\Lib\{History, Registry, Store, WriteCheck};
 /**
  * Remove a client from ElasticPro only: its master host leaves the master template and loses the
  * macros this module wrote on it (Reconciler::release), and the module's own records of it go.
- * No host is disabled, deleted or moved and monitoring carries on; for whoever may edit, like Delete
- * for good, and only with the client's name typed to confirm.
+ * No host is disabled, deleted or moved and monitoring carries on; for whoever may edit, like Remove
+ * client, and only with the client's name typed to confirm.
  *
  * Deliberately not noteChange(): that re-reads the client and syncs its alert routing, which
  * would delete the client's trigger action, DL user group, scheduled report and dashboard — all

@@ -101,9 +101,9 @@ if ($data['changed'] ?? []) {
 
 /* ---- messages ---- */
 if ($data['deletes']) {
-	$html[] = '<div class="ep-note ep-bad ep-confirm"><b>'.$e(_n('Saving deletes %1$s host, with its history:', 'Saving deletes %1$s hosts, with their history:', count($data['deletes']['hosts']))).'</b><ul>'
+	$html[] = '<div class="ep-note ep-bad ep-confirm"><b>'.$e(_n('Saving disables %1$s host — history kept; delete it in Zabbix by hand if you want it gone:', 'Saving disables %1$s hosts — history kept; delete them in Zabbix by hand if you want them gone:', count($data['deletes']['hosts']))).'</b><ul>'
 		.implode('', array_map(fn($h) => '<li>'.$e($h).'</li>', $data['deletes']['hosts'])).'</ul>'
-		.'<label><input type="checkbox" name="confirm_delete" value="'.$e($data['deletes']['sig']).'"> '.$e(_('Yes, delete these hosts. A backup of the settings is taken first; the history cannot come back.')).'</label>'
+		.'<label><input type="checkbox" name="confirm_delete" value="'.$e($data['deletes']['sig']).'"> '.$e(_('Yes, disable these hosts. They stay in Zabbix, not monitored, tagged elasticpro:removed, with all their history; listing a server again takes it back. A backup of the settings is taken first.')).'</label>'
 		.'<div class="ep-hint">'.$e(_('Not what you meant? Put the servers back below (Undo), then save.')).'</div></div>';
 }
 if ($data['errors']) {
@@ -128,7 +128,7 @@ if ($data['shared']) {
 	$items = '';
 	foreach ($data['shared'] as $ip => $hosts) {
 		$items .= '<li><label><input type="checkbox" name="merge[]" value="'.$e($ip).'"'.(in_array($ip, $data['merge'], true) ? ' checked' : '').'> '.$e(_s('Merge the %1$s hosts on %2$s into one server:', count($hosts), $ip))
-			.' <b>'.$e($hosts[0]).'</b> '.$e(_('is kept, with its history;')).' '.$e(implode(', ', array_slice($hosts, 1))).' '.$e(_('are deleted.')).'</label></li>';
+			.' <b>'.$e($hosts[0]).'</b> '.$e(_('is kept in use, with its history;')).' '.$e(implode(', ', array_slice($hosts, 1))).' '.$e(_('are disabled — history kept; delete them in Zabbix by hand if you want them gone.')).'</label></li>';
 	}
 	$html[] = '<div class="ep-note ep-warn"><b>'.$e(_('Several hosts share one IP.')).'</b> '
 		.$e(_('A server can hold several roles, so each IP should be one host. Tick to merge; a backup is taken first.')).'<ul class="ep-plain">'.$items.'</ul></div>';
@@ -486,7 +486,7 @@ $js = [
 		'noServerName' => _('server name unknown'), 'hostName' => _('host name %h'),
 		'add' => _('Add server'), 'addMany' => _('Add %n servers'), 'update' => _('Update server'),
 		'built' => _('%n built'), 'requestRole' => _('+ Request another role'),
-		'willDelete' => _('will be deleted on save — its history too'), 'undo' => _('Undo'), 'noRole' => _('no role yet — left as it is'),
+		'willDelete' => _('will be disabled on save — history kept; delete it in Zabbix by hand if you want it gone'), 'undo' => _('Undo'), 'noRole' => _('no role yet — left as it is'),
 		'giveRole' => _('Give a role'),
 		'takenBy' => _('%s is already a server of client %c. An IP belongs to one client only.'),
 		'takeOn' => _('In Zabbix as "%h" — it is taken on, with its history; its host name stays.'),

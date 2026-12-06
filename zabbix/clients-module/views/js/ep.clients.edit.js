@@ -426,7 +426,7 @@
 
 			/* ---- submit: the servers into the form ---- */
 			root.addEventListener('submit', () => {
-				// Removed servers are simply not sent; the save lists what it would delete and asks first.
+				// Removed servers are simply not sent; the save lists the hosts it would disable and asks first.
 				$('#servers').value = JSON.stringify(servers);
 			});
 			draw();

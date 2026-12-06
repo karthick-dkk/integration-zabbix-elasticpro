@@ -3,7 +3,9 @@
 namespace Modules\EpVolume\Includes;
 
 use API;
-use Modules\EpVolume\Lib\{Columns, KeyGenerations, Roles};
+use Modules\EpVolume\Lib\{Columns, KeyGenerations, Removed, Roles};
+
+require_once __DIR__.'/../lib/Removed.php';
 
 /**
  * What Volume offers as built-in columns: the "ElasticPro client plan" template's items — the ones
@@ -198,7 +200,8 @@ class Catalogue {
 			return [];
 		}
 
-		return array_map(fn() => [], API::Host()->get(['output' => ['hostid'], 'templateids' => $plan['templateids'], 'preservekeys' => true]) ?: []);
+		return array_map(fn() => [], Removed::inUse(API::Host()->get(['output' => ['hostid'], 'templateids' => $plan['templateids'],
+			'selectTags' => ['tag', 'value'], 'preservekeys' => true]) ?: []));
 	}
 
 	/** A plan macro's number: the host's own, else the template's, else what the triggers fall back to. */

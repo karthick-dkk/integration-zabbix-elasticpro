@@ -14,22 +14,23 @@ use Modules\EpClients\Lib\{Backups, ClientSpec, ClientState, Reconciler, Roles, 
  * A partial backup (Backups: taken by someone who saw only some clients) restores only the clients
  * in its scope; every other client is neither removed nor overwritten (Backups::outsideScope()).
  *
- * It deletes nothing that was not confirmed. A restore has two destructive sides — hosts this
- * page made that the backup does not list, and the items of a role the backup does not have —
- * and a deleted Zabbix host or item takes its history with it, which no backup here can bring
- * back. The page that reaches this action offers one blanket confirm dialog, which does not name
+ * It deletes no host, ever, and removes nothing that was not confirmed. A restore has two sides
+ * that take something away — hosts this page made that the backup does not list, which it would
+ * disable and keep (Reconciler: tagged elasticpro:removed, history kept), and the items of a role
+ * the backup does not have, which the master template rewrite deletes with their history, and
+ * that no backup here can bring back. The page that reaches this action offers one blanket confirm dialog, which does not name
  * what would go, and until the rename this action never saw the seven live clients at all; now
  * that Reconciler::isManaged() recognises the old marker too, those forty-odd hosts are in its
- * delete set for the first time. So this action works the whole delete set out first, while it
+ * removal set for the first time. So this action works the whole removal set out first, while it
  * has changed nothing, and without a confirmation naming exactly that set it leaves every one of
  * them alone and reports what it refused to do.
  *
  * The confirmation is the `confirm_delete` signature, the same mechanism ClientSave uses: a
- * restore goes ahead with its deletions only for the host and role list it was shown. The
+ * restore goes ahead with its removals only for the host and role list it was shown. The
  * backups view (views/ep.clients.backups.php) does not show that list or send the signature yet,
- * so today every restore that would delete takes the refusing path and the operator deletes by
- * hand in Data collection → Hosts what is really meant to go. That is the intended way round:
- * the hosts stay until a person says otherwise.
+ * so today every restore that would remove a host takes the refusing path and the operator removes
+ * on the client's page what is really meant to go. That is the intended way round: the hosts stay
+ * in use until a person says otherwise.
  */
 class BackupRestore extends Base {
 
@@ -52,14 +53,14 @@ class BackupRestore extends Base {
 		try {
 			/* ----------------------------- first pass: reading only -----------------------------
 			 *
-			 * Nothing below this point changes anything in Zabbix. The whole delete set is worked
+			 * Nothing below this point changes anything in Zabbix. The whole removal set is worked
 			 * out while that is still true, because a restore cannot be called back half way: once
-			 * Reconciler::apply() has deleted a host, the host's item history is gone whatever the
-			 * rest of the request decides.
+			 * Reconciler::apply() has disabled a host, it is out of use until a save takes it back,
+			 * whatever the rest of the request decides (its history stays: nothing is deleted).
 			 *
 			 * current() is read with the backup's roles, not the live ones, because that is what
 			 * the second pass applies with — reading it with the live roles would work out the
-			 * delete set of a restore nobody asked for.
+			 * removal set of a restore nobody asked for.
 			 */
 			$spec = new ClientSpec($b['roles']);
 			$state = $this->state();
@@ -93,7 +94,7 @@ class BackupRestore extends Base {
 				$deletes += $deletes_of[$name];
 			}
 			// Clients added since the backup: a restore removes them, which means every host this
-			// page made for them. That is the largest delete set of the three and the one the live
+			// page made for them. That is the largest removal set of the three and the one the live
 			// install is most exposed to, because a client the page could not see before the rename
 			// is not in any backup taken before it, so it reads as "added since".
 			//
@@ -120,7 +121,7 @@ class BackupRestore extends Base {
 				foreach ($lost_roles as $label) {
 					$lines[] = _s('The role "%1$s" is not in this backup. Restoring it would delete that role\'s items, triggers and graphs from the master template, and their history on every client master host.', $label);
 				}
-				$lines = array_merge($lines, self::wouldDeleteLines($deletes));
+				$lines = array_merge($lines, self::wouldRemoveLines($deletes));
 				$lines[] = _('Nothing has been changed. Remove the roles you no longer want from the Roles page, which says what that costs, and restore again.');
 				$this->toList(_s('Restore of %1$s refused: it would delete history that cannot be brought back',
 					date('d M H:i', (int) $b['taken'])), $lines, true);
@@ -182,7 +183,7 @@ class BackupRestore extends Base {
 					continue;
 				}
 				if (!$confirmed && ($deletes_of[$name] ?? [])) {
-					$lines[] = _s('%1$s was NOT restored: restoring it would delete %2$s, and the item history on them with them. Nothing about %1$s has been changed. Delete by hand in Data collection → Hosts whatever is really meant to go, then restore again.',
+					$lines[] = _s('%1$s was NOT restored: restoring it would disable %2$s (kept in Zabbix, with their history, tagged elasticpro:removed). Nothing about %1$s has been changed. Remove on the client\'s page whatever is really meant to go, then restore again.',
 						$name, self::hostList($deletes_of[$name]));
 					continue;
 				}
@@ -193,9 +194,9 @@ class BackupRestore extends Base {
 			}
 			foreach ($removes_of as $name => $hosts) {
 				// An empty $hosts means every host of that client was made by hand: remove() keeps
-				// those and so deletes nothing, and there is nothing here to refuse.
+				// those and so disables nothing, and there is nothing here to refuse.
 				if (!$confirmed && $hosts) {
-					$lines[] = _s('%1$s was added after the backup and is NOT removed: removing it would delete %2$s, and their history with them. Remove it from the clients list, which names the hosts first, if that is really meant.',
+					$lines[] = _s('%1$s was added after the backup and is NOT removed: removing it would disable %2$s (kept in Zabbix, with their history). Remove it from the clients list, which names the hosts first, if that is really meant.',
 						$name, self::hostList($hosts));
 					continue;
 				}
@@ -206,7 +207,7 @@ class BackupRestore extends Base {
 			}
 			$refused = !$confirmed && ($deletes || $lost_roles);
 			$this->toList($refused
-				? _s('Restored the backup of %1$s, except what would have deleted history', date('d M H:i', (int) $b['taken']))
+				? _s('Restored the backup of %1$s, except what would have disabled hosts or deleted history', date('d M H:i', (int) $b['taken']))
 				: _s('Restored the backup of %1$s', date('d M H:i', (int) $b['taken'])), $lines, $refused);
 		}
 		catch (Exception $e) {
@@ -215,17 +216,17 @@ class BackupRestore extends Base {
 	}
 
 	/**
-	 * The hosts restoring this client would delete, hostid => name.
+	 * The hosts restoring this client would disable (and keep), hostid => name.
 	 *
-	 * Reconciler::plannedDeletes() is the list the edit form shows, and it is the right starting
-	 * point, but it leaves out one host Reconciler::servers() does delete: one this page made,
-	 * holding a role, whose agent interface carries no IP. plannedDeletes() skips those because it
+	 * Reconciler::plannedRemovals() is the list the edit form shows, and it is the right starting
+	 * point, but it leaves out one host Reconciler::servers() does remove: one this page made,
+	 * holding a role, whose agent interface carries no IP. plannedRemovals() skips those because it
 	 * matches servers by IP, and servers() has no IP to keep it by either, so it falls into the
 	 * "no longer listed" set and goes. A preview that misses a host is far worse than one that
 	 * names a host which turns out to survive, so it is counted here.
 	 */
 	private static function deletesFor(Reconciler $rec, array $client, array $now): array {
-		$out = $rec->plannedDeletes($client, $now);
+		$out = $rec->plannedRemovals($client, $now);
 		foreach ($now['machines'] as $h) {
 			if ($h['_ip'] === null && $h['_roles'] && Reconciler::isManaged($h)) {
 				$out[$h['hostid']] = $h['name'];
@@ -235,7 +236,7 @@ class BackupRestore extends Base {
 	}
 
 	/**
-	 * Every host Reconciler::remove() would delete for a client, hostid => name: the ones this
+	 * Every host Reconciler::remove() would disable for a client, hostid => name: the ones this
 	 * page made, recognised under the current marker or the pre-rename one. Hosts made by hand it
 	 * keeps, so they are not counted.
 	 */
@@ -268,10 +269,10 @@ class BackupRestore extends Base {
 	}
 
 	/** One line per host, with its id, so the operator can find it in Data collection → Hosts. */
-	private static function wouldDeleteLines(array $hosts): array {
+	private static function wouldRemoveLines(array $hosts): array {
 		$out = [];
 		foreach ($hosts as $hostid => $name) {
-			$out[] = _s('Would delete the host "%1$s" (host id %2$s) and every item history on it.', $name, (string) $hostid);
+			$out[] = _s('Would disable the host "%1$s" (host id %2$s): kept in Zabbix with its history, tagged elasticpro:removed.', $name, (string) $hostid);
 		}
 		return $out;
 	}

@@ -5,6 +5,8 @@ namespace Modules\EpClients\Lib;
 use API;
 use Exception;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * Makes Zabbix match a client: its host group, master host, cluster host, log archive host and
  * one Linux host per server. A server's (role host's) Zabbix host name is its IP and its visible
@@ -20,7 +22,12 @@ use Exception;
  * joins the group of each of its roles and of each family they count in (the groups the cluster
  * and Linux templates count); changing its roles moves it between those groups, and no group the
  * roles do not name is ever touched. Only hosts this page made carry the tag
- * managed-by: elasticpro-clients, and only those are ever deleted. Groups are never deleted.
+ * managed-by: elasticpro-clients, and only those are ever removed. Nothing is ever deleted — no
+ * host, no group: a host this page removes (its client removed, its roles gone, merged away, the
+ * log archive host when the bucket goes) is set to Not monitored and tagged elasticpro:removed
+ * (Removed), keeping its groups, templates, macros and history. current() keeps such hosts apart
+ * from the client's, and a later save that wants one again takes it back instead of making a
+ * second host (takeBack()).
  *
  * Every host the page keeps carries ep-client and ep-kind tags; a server also one ep-role per
  * role and one ep-service per role or extra service, and inv:<name> tags for its attributes —
@@ -261,11 +268,13 @@ class Reconciler {
 	 * another client's hands.
 	 */
 	public static function masterHosts(array $options): array {
+		// The master host of a removed client is kept, disabled and tagged: that client is gone.
+		$options += ['selectTags' => ['tag', 'value']];
 		$tpl = API::Template()->get(['output' => ['templateid'], 'filter' => ['host' => self::masterTemplates()]]);
 		if ($tpl) {
-			return API::Host()->get(['templateids' => array_column($tpl, 'templateid')] + $options) ?: [];
+			return array_values(Removed::inUse(API::Host()->get(['templateids' => array_column($tpl, 'templateid')] + $options) ?: []));
 		}
-		return API::Host()->get(['tags' => self::kindFilter('master'), 'evaltype' => TAG_EVAL_TYPE_OR] + $options) ?: [];
+		return array_values(Removed::inUse(API::Host()->get(['tags' => self::kindFilter('master'), 'evaltype' => TAG_EVAL_TYPE_OR] + $options) ?: []));
 	}
 
 	/**
@@ -462,11 +471,18 @@ class Reconciler {
 	 * What exists for a client now: master, cluster and archive hosts, and its servers — each
 	 * with its roles, services, notes and attributes read back, and per role. Servers without a
 	 * role are `unassigned`; an IP more than one host has is in `shared`.
+	 *
+	 * Hosts this page removed and keeps (Removed) are none of those: they are in `removed` —
+	 * master, cluster, ulm and servers (hostid => host, with `_ip` and `_roles`) — so that nothing
+	 * counts, lists, merges or removes them again, and takeBack() can give one back to a save
+	 * that wants it.
 	 */
 	public function current(string $client): array {
 		$gid = $this->groupId($client, false);
-		$hosts = $this->hostsIn($gid);
-		$out = ['groupid' => $gid, 'master' => null, 'cluster' => null, 'ulm' => null, 'machines' => [], 'roles' => [], 'unassigned' => [], 'shared' => []];
+		$all = $this->hostsIn($gid);
+		$hosts = Removed::inUse($all);
+		$out = ['groupid' => $gid, 'master' => null, 'cluster' => null, 'ulm' => null, 'machines' => [], 'roles' => [], 'unassigned' => [], 'shared' => [],
+			'removed' => $this->removedIn(array_diff_key($all, $hosts))];
 		foreach ($hosts as $host) {
 			if (self::hasAnyTemplate($host, self::masterTemplates()) || self::kindWithoutTemplates($host) === 'master') {
 				$out['master'] = $host;
@@ -545,15 +561,87 @@ class Reconciler {
 		// A master host outside the client's group, from before the group existed.
 		if ($out['master'] === null) {
 			foreach ([ClientSpec::masterName($client), $client.' master'] as $name) {
-				$found = API::Host()->get(['output' => ['hostid', 'host', 'name'], 'filter' => ['host' => $name],
+				$found = API::Host()->get(['output' => ['hostid', 'host', 'name', 'status'], 'filter' => ['host' => $name],
 					'selectTags' => ['tag', 'value'], 'selectHostGroups' => ['groupid', 'name'], 'selectParentTemplates' => ['templateid', 'host']]);
 				if ($found) {
+					if (Removed::isRemoved($found[0])) {
+						$out['removed']['master'] = $out['removed']['master'] ?? $found[0];
+						continue;
+					}
 					$out['master'] = $found[0];
 					break;
 				}
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The removed hosts of a client's group, by what they were: master, cluster, log archive, and
+	 * servers (hostid => host with `_ip` and `_roles`, read as current() reads a server).
+	 */
+	private function removedIn(array $hosts): array {
+		$out = ['master' => null, 'cluster' => null, 'ulm' => null, 'servers' => []];
+		$configGroups = Roles::groups($this->roles);
+		foreach ($hosts as $host) {
+			$kind = self::kindWithoutTemplates($host);
+			if (self::hasAnyTemplate($host, self::masterTemplates()) || $kind === 'master') {
+				$out['master'] = $out['master'] ?? $host;
+			}
+			elseif (self::hasAnyTemplate($host, self::clusterHostTemplates()) || $kind === 'cluster') {
+				$out['cluster'] = $out['cluster'] ?? $host;
+			}
+			elseif (self::hasAnyTemplate($host, self::ulmTemplates()) || $kind === 'archive') {
+				$out['ulm'] = $out['ulm'] ?? $host;
+			}
+			else {
+				$groups = self::groupNames($host);
+				if (!array_intersect($groups, $configGroups) && !in_array('server', self::tagValues($host, 'ep-kind'), true)) {
+					continue;
+				}
+				$host['_ip'] = self::agentIp($host);
+				$host['_roles'] = array_column(Roles::rolesOfGroups($this->roles, $groups), 'id');
+				$host['_notes'] = is_array($host['inventory'] ?? null) ? (string) ($host['inventory']['notes'] ?? '') : '';
+				$out['servers'][$host['hostid']] = $host;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * $now as a save of $client sees it: each removed host the client wants again — its master,
+	 * its cluster host when it has an ES URL, its log archive host when it has a bucket, a server
+	 * by its IP — put back in its place, marked `_take_back`, where no host in use already is. A
+	 * server's IP is matched against the removed ones only when no host in use has it; of several
+	 * removed with that IP, one removed for any reason but a merge comes first, then the oldest.
+	 * Pure: apply() does the taking back. problems() and the write pre-check read through this,
+	 * so a host about to be taken back is never mistaken for one to create.
+	 */
+	public function takeBack(array $client, array $now): array {
+		$removed = $now['removed'] ?? ['master' => null, 'cluster' => null, 'ulm' => null, 'servers' => []];
+		$wants = ['master' => true, 'cluster' => $client['es'] !== null, 'ulm' => $this->spec->wantsUlm($client)];
+		foreach ($wants as $kind => $wanted) {
+			if ($wanted && $now[$kind] === null && $removed[$kind] !== null) {
+				$now[$kind] = $removed[$kind] + ['_take_back' => true];
+				$removed[$kind] = null;
+			}
+		}
+		$live = array_filter(array_map(fn($h) => $h['_ip'], $now['machines']));
+		$candidates = array_filter($removed['servers'], fn($h) => $h['_ip'] !== null && isset($client['servers'][$h['_ip']]) && !in_array($h['_ip'], $live, true));
+		uasort($candidates, fn($a, $b) => [strpos(Removed::value($a), ' '.Removed::MERGED) !== false, (int) $a['hostid']]
+			<=> [strpos(Removed::value($b), ' '.Removed::MERGED) !== false, (int) $b['hostid']]);
+		foreach ($candidates as $id => $h) {
+			if (in_array($h['_ip'], $live, true)) {
+				continue;
+			}
+			$live[] = $h['_ip'];
+			$h += ['_take_back' => true, '_services' => [], '_families' => [], '_attrs' => [], '_own_name' => self::hasOwnName($h),
+				'_server_name' => self::serverName($h), '_confirm' => '', '_role' => null];
+			$now['machines'][$id] = $h;
+			unset($removed['servers'][$id]);
+		}
+		$now['removed'] = $removed;
+		return $now;
 	}
 
 	/**
@@ -608,7 +696,12 @@ class Reconciler {
 			}
 			$owner = array_values(array_intersect($groups, $clients))[0] ?? (self::tagValues($h, 'ep-client')[0] ?? null);
 			if ($owner !== null && $owner !== $client) {
-				$out['taken'][$if['ip']] = ['client' => $owner, 'name' => $h['name']];
+				$out['taken'][$if['ip']] = ['client' => $owner, 'name' => $h['name'], 'removed' => Removed::value($h)];
+				continue;
+			}
+			// Removed by this page and kept, with no client named on it: still nobody's to take on.
+			if (Removed::isRemoved($h)) {
+				$out['taken'][$if['ip']] = ['client' => '', 'name' => $h['name'], 'removed' => Removed::value($h)];
 				continue;
 			}
 			$h['_ip'] = $if['ip'];
@@ -634,12 +727,12 @@ class Reconciler {
 			}
 			$names = implode(', ', array_map(fn($h) => '"'.$h['name'].'"', $list));
 			if (!in_array($ip, $client['merge'], true)) {
-				$out[] = _s('%1$s hosts share %2$s (%3$s). Tick "merge" beside it to keep the first, with its history, and delete the others.', count($list), $ip, $names);
+				$out[] = _s('%1$s hosts share %2$s (%3$s). Tick "merge" beside it to keep the first and disable the others — their history is kept; delete them in Zabbix by hand if you want them gone.', count($list), $ip, $names);
 				continue;
 			}
 			foreach (array_slice($list, 1) as $h) {
 				if (!self::isManaged($h)) {
-					$out[] = _s('"%1$s" shares %2$s but was made by hand, so this page will not delete it. Remove it in Data collection → Hosts, then save again.', $h['name'], $ip);
+					$out[] = _s('"%1$s" shares %2$s but was made by hand, so this page will not disable it. Remove it in Data collection → Hosts, then save again.', $h['name'], $ip);
 				}
 			}
 		}
@@ -652,6 +745,8 @@ class Reconciler {
 	 * that does not exist.
 	 */
 	public function problems(array $client, array $now): array {
+		// Removed hosts this save takes back are the client's own again, not hosts to create.
+		$now = $this->takeBack($client, $now);
 		$out = $this->sharedProblems($client, $now);
 		// Refuse before anything is written, not after. A master host that still carries the
 		// pre-rename {$EVP.…} macros holds this client's real settings - requested CPU, memory
@@ -695,6 +790,12 @@ class Reconciler {
 		$new = array_values(array_diff(array_keys($client['servers']), $inClient));
 		$outside = $this->outsiders($client['name'], $new);
 		foreach ($outside['taken'] as $ip => $t) {
+			if (($t['removed'] ?? '') !== '') {
+				$out[] = $t['client'] !== ''
+					? _s('%1$s is "%2$s", a host client %3$s no longer uses: ElasticPro disabled it and keeps it, with its history (elasticpro:removed %4$s). An IP belongs to one client only: give it back to %3$s, or delete that host in Data collection → Hosts by hand, then save again.', $ip, $t['name'], $t['client'], $t['removed'])
+					: _s('%1$s is "%2$s", a host ElasticPro disabled and keeps, with its history (elasticpro:removed %3$s). Delete it in Data collection → Hosts by hand to use the IP here, then save again.', $ip, $t['name'], $t['removed']);
+				continue;
+			}
 			$out[] = _s('%1$s is already "%2$s", a server of client %3$s. An IP belongs to one client only.', $ip, $t['name'], $t['client']);
 		}
 		foreach ($outside['free'] as $ip => $list) {
@@ -818,11 +919,12 @@ class Reconciler {
 	}
 
 	/**
-	 * The hosts saving this client would delete, with their history: servers this page made that
-	 * are no longer listed, hosts merged away, and the log archive host when the bucket goes.
-	 * A host without a role is never among them — it is left as it is.
+	 * The hosts saving this client would remove — disable and tag, keeping them and their history
+	 * (Removed): servers this page made that are no longer listed, hosts merged away, and the log
+	 * archive host when the bucket goes. A host without a role is never among them — it is left
+	 * as it is — and nothing is ever deleted.
 	 */
-	public function plannedDeletes(array $client, array $now): array {
+	public function plannedRemovals(array $client, array $now): array {
 		$out = [];
 		foreach ($now['machines'] as $h) {
 			if (!self::isManaged($h) || !$h['_roles'] || $h['_ip'] === null) {
@@ -874,7 +976,8 @@ class Reconciler {
 	public function apply(array $client): void {
 		$tpl = $this->templateIds(Roles::templatesOf($this->roles, self::rolesIn($client)), $this->spec->wantsUlm($client));
 		$name = $client['name'];
-		$now = $this->current($name);
+		// Hosts this page removed and the client wants again are taken back, never made twice.
+		$now = $this->takeBack($client, $this->current($name));
 		$problems = $this->problems($client, $now);
 		if ($problems) {
 			throw new Exception(implode(' ', $problems));
@@ -883,6 +986,17 @@ class Reconciler {
 		$gid = $now['groupid'] ?? $this->groupId($name, true);
 		// A disabled or decommissioned client's new hosts start not monitored, like the rest of it.
 		$this->status = $now['master'] !== null ? Lifecycle::statusOf($this->macros($now['master']['hostid'])) : 'active';
+		// A removed client added again comes back active, as a new one would: its master host still
+		// says decommissioned (only a decommissioned client is removed), which is no longer so.
+		$masterBack = !empty($now['master']['_take_back']);
+		if ($masterBack) {
+			$this->status = 'active';
+		}
+		foreach (['master', 'cluster', 'ulm'] as $kind) {
+			if (!empty($now[$kind]['_take_back'])) {
+				$now[$kind] = $this->revive($now[$kind]);
+			}
+		}
 
 		// Master host: the client's figures, alerts and dashboard. Calculated items only, so the
 		// Zabbix server keeps it whatever the proxy.
@@ -898,7 +1012,8 @@ class Reconciler {
 			$this->link($hostid, [$tpl[MasterTemplate::name()]], [$masters_gid, $gid]);
 			$this->retag($now['master'], $this->tags($now['master']['tags'] ?? [], $name, 'master', self::isManaged($now['master'])));
 		}
-		$this->setMacros($hostid, $this->spec->masterMacros($client));
+		$this->setMacros($hostid, $this->spec->masterMacros($client)
+			+ ($masterBack ? [Lifecycle::MACRO => ['active', ZBX_MACRO_TYPE_TEXT]] : []));
 
 		// Cluster host, when there is an ES URL: asked over HTTP, or through the jump host.
 		if ($client['es'] !== null) {
@@ -971,7 +1086,7 @@ class Reconciler {
 			}
 		}
 		elseif ($now['ulm'] !== null && self::isManaged($now['ulm'])) {
-			$this->delete([$now['ulm']]);
+			$this->retire([$now['ulm']], Removed::ULM);
 		}
 
 		$this->servers($client, $now, $gid, $tpl, $this->serversMonitoredBy($client));
@@ -1018,6 +1133,10 @@ class Reconciler {
 			if (isset($byIp[$ip])) {
 				$host = $byIp[$ip];
 				$kept[$host['hostid']] = true;
+				// A server this page removed and kept, listed again: monitored again, with its history.
+				if (!empty($host['_take_back'])) {
+					$host = $this->revive($host);
+				}
 				if (isset($adopted[$host['hostid']])) {
 					$this->done[] = _s('Took on the existing host "%1$s" (%2$s): its history and templates stay.', $host['name'], $ip);
 				}
@@ -1063,13 +1182,13 @@ class Reconciler {
 			$this->done[] = $visible !== $ip ? _s('Created "%1$s" (host name %2$s).', $visible, $ip) : _s('Created host %1$s (no server name yet).', $ip);
 		}
 		if ($merged) {
-			$this->delete($merged);
-			$this->done[] = _s('Merged hosts that shared an IP: %1$s deleted, the first of each kept.', count($merged));
+			$this->retire($merged, Removed::MERGED);
+			$this->done[] = _s('Merged hosts that shared an IP: %1$s disabled and kept, the first of each in use.', count($merged));
 		}
-		// No longer listed: deleted if this page made it and it held a role here; a host with no
-		// role (never shown as a server) and one made by hand are left as they are.
+		// No longer listed: removed (disabled, kept, tagged) if this page made it and it held a role
+		// here; a host with no role (never shown as a server) and one made by hand are left as they are.
 		$gone = array_filter($now['machines'], fn($h) => !isset($kept[$h['hostid']]) && !isset($merged[$h['hostid']]));
-		$this->delete(array_filter($gone, fn($h) => self::isManaged($h) && $h['_roles']));
+		$this->retire(array_filter($gone, fn($h) => self::isManaged($h) && $h['_roles']), Removed::ROLE);
 		foreach (array_filter($gone, fn($h) => !self::isManaged($h) || !$h['_roles']) as $host) {
 			$this->done[] = $host['_roles']
 				? _s('"%1$s" was made by hand and is left as it is — add its IP as a server to take it on, or remove it in Data collection → Hosts.', $host['name'])
@@ -1077,14 +1196,19 @@ class Reconciler {
 		}
 	}
 
-	/** Remove a client: every host this page made for it. Hosts made by hand and the host group stay. */
+	/**
+	 * Remove a client: every host this page made for it is disabled and kept, with its history,
+	 * tagged elasticpro:removed (Removed) — none is deleted. Hosts made by hand and the host group
+	 * stay as they are. Adding the client again takes its hosts back.
+	 */
 	public function remove(string $client): void {
 		$now = $this->current($client);
+		$this->status = $now['master'] !== null ? Lifecycle::statusOf($this->macros($now['master']['hostid'])) : 'active';
 		$all = [];
 		foreach (array_merge(array_filter([$now['master'], $now['cluster'], $now['ulm']]), array_values($now['machines'])) as $h) {
 			$all[$h['hostid']] = $h;
 		}
-		$this->delete(array_filter($all, [self::class, 'isManaged']));
+		$this->retire(array_filter($all, [self::class, 'isManaged']), Removed::CLIENT);
 		foreach (array_filter($all, fn($h) => !self::isManaged($h)) as $host) {
 			$this->done[] = _s('"%1$s" was made by hand and is kept.', $host['name']);
 		}
@@ -1352,14 +1476,57 @@ class Reconciler {
 		}
 	}
 
-	private function delete(array $hosts): void {
-		if (!$hosts) {
-			return;
-		}
-		$this->api(API::Host()->delete(array_values(array_column($hosts, 'hostid'))), _('delete hosts'));
+	/**
+	 * Remove hosts this page made, the only way it removes one: Not monitored — no data collected,
+	 * no problem raised — and tagged elasticpro:removed with today's date and $reason, every other
+	 * tag kept. Groups, templates, macros and history all stay; nothing is deleted. A host that was
+	 * already Not monitored while its client was active (an operator had switched it off) says so
+	 * in the tag, so taking it back leaves it off. A host already removed is left as it is.
+	 */
+	private function retire(array $hosts, string $reason): void {
 		foreach ($hosts as $host) {
-			$this->done[] = _s('Deleted "%1$s".', $host['name']);
+			if (Removed::isRemoved($host)) {
+				continue;
+			}
+			$wasOff = $this->status === 'active' && (int) ($host['status'] ?? HOST_STATUS_MONITORED) === HOST_STATUS_NOT_MONITORED;
+			$tags = array_merge(array_map(fn($t) => ['tag' => $t['tag'], 'value' => $t['value']], $host['tags'] ?? []), [Removed::tag($reason, $wasOff)]);
+			$this->api(API::Host()->update(['hostid' => $host['hostid'], 'status' => HOST_STATUS_NOT_MONITORED, 'tags' => $tags]),
+				_s('disable "%1$s"', $host['name']));
+			$this->done[] = _s('"%1$s" disabled and kept, with its history (%2$s); delete it in Zabbix by hand if you want it gone.', $host['name'], $reason);
 		}
+	}
+
+	/**
+	 * Take back a host this page removed: the elasticpro:removed tag dropped and, for an active
+	 * client, monitored again — unless it was off before it was removed (Removed::WAS_OFF, or the
+	 * already-off marker Lifecycle left on it). For a client that is not active it stays Not
+	 * monitored, like the rest of the client, and one that was off before is marked so for
+	 * Lifecycle::enable(), which then leaves it off. Its history never went anywhere.
+	 */
+	private function revive(array $host): array {
+		$wasOffMark = (bool) array_filter($host['tags'] ?? [], fn($t) => in_array($t['tag'], [Lifecycle::WAS_OFF, Lifecycle::LEGACY_WAS_OFF], true));
+		$wasOff = Removed::wasOff($host) || $wasOffMark;
+		$tags = array_map(fn($t) => ['tag' => $t['tag'], 'value' => $t['value']], Removed::without($host['tags'] ?? []));
+		$update = ['hostid' => $host['hostid']];
+		if ($this->status === 'active') {
+			if (!$wasOff) {
+				$update['status'] = HOST_STATUS_MONITORED;
+			}
+		}
+		elseif (Removed::wasOff($host) && !$wasOffMark) {
+			$tags[] = ['tag' => Lifecycle::WAS_OFF, 'value' => '1'];
+		}
+		$update['tags'] = $tags;
+		$this->api(API::Host()->update($update), _s('take back "%1$s"', $host['name']));
+		$this->done[] = isset($update['status'])
+			? _s('"%1$s" taken back: monitored again, with the history it kept.', $host['name'])
+			: _s('"%1$s" taken back, with the history it kept; left not monitored.', $host['name']);
+		$host['tags'] = $tags;
+		if (isset($update['status'])) {
+			$host['status'] = (string) $update['status'];
+		}
+		unset($host['_take_back']);
+		return $host;
 	}
 
 	private function api($result, string $what) {

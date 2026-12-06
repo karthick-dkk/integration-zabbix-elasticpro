@@ -13,7 +13,7 @@ use API;
  * that person, and Zabbix keeps some steps for Super admins whatever their groups say:
  *  - creating a host group (hostgroup.create) or a template group (templategroup.create);
  *  - the cluster DL alert routing and weekly report: their user group and DL account
- *    (usergroup.create/update/delete, user.create/update/delete of another user).
+ *    (usergroup.create/update, user.create/update of another user; nothing here deletes either).
  * Everything else needs write permission in Zabbix: on every host group a save puts hosts in, on
  * every host it changes, and on the template group the master template is imported into. A
  * template it links must be visible (read) to the user.
@@ -21,7 +21,7 @@ use API;
  * What a save needs is a plain array, so the decision is pure and tested on its own:
  *   groups           host group name => true (the client's own group is flagged in client_group)
  *   client_group     the client's own host group name, for the wording, or null
- *   hosts            hostid => name, existing hosts the save changes or deletes
+ *   hosts            hostid => name, existing hosts the save changes, disables or takes back
  *   routing          client names whose alert routing or weekly report a save would write
  *   template_groups  template group names the master template import writes into
  *   templates_hidden template names a save links that this user cannot see
@@ -135,6 +135,8 @@ final class WriteCheck {
 		$needs = self::none();
 		$needs['client_group'] = $client['name'];
 		$needs['groups'] = array_fill_keys($rec->groupsFor($client), true);
+		// Read as the save will read it: removed hosts it takes back are hosts it writes.
+		$now = $rec->takeBack($client, $now);
 		$needs['hosts'] = self::hostsOf($now);
 		$needs['templates_hidden'] = $rec->missingTemplates($client);
 		$before = ($now['master'] ?? null) !== null ? $rec->macros((string) $now['master']['hostid']) : [];

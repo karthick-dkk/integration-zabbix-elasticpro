@@ -5,6 +5,8 @@ namespace Modules\EpClients\Lib;
 use API;
 use Exception;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * A client's status: active, disabled or decommissioned — and maintenance, which is a Zabbix
  * maintenance on the client's host group, read from Zabbix rather than stored.
@@ -14,7 +16,7 @@ use Exception;
  * pre-rename names, and written only under these; see "the old generation" below. Disabling
  * sets every host to Not monitored and marks those that already were (ep-was-off), so enabling
  * turns back on only what it turned off. Decommissioning is only from disabled; the hosts stay, disabled, with their
- * history, until deleted for good.
+ * history — and stay so when the client is then removed: nothing here or in Reconciler deletes a host.
  */
 class Lifecycle {
 
@@ -23,7 +25,8 @@ class Lifecycle {
 	public const NAME_PREFIX = 'ElasticPro: ';
 	/** The status tag every host of the client carries. */
 	public const STATUS_TAG = 'ep-status';
-	private const WAS_OFF = 'ep-was-off';
+	/** On a host that was already Not monitored when its client was disabled: enable() leaves it off. Reconciler::revive() reads it too. */
+	public const WAS_OFF = 'ep-was-off';
 
 	/* -------------------------------- the old generation --------------------------------
 	 *
@@ -51,7 +54,7 @@ class Lifecycle {
 	/** Legacy value, kept for recognition: the status tag's name before the rename. */
 	public const LEGACY_STATUS_TAG = 'evp-status';
 	/** Legacy value, kept for recognition: the already-off marker's name before the rename. */
-	private const LEGACY_WAS_OFF = 'evp-was-off';
+	public const LEGACY_WAS_OFF = 'evp-was-off';
 	/** Legacy value, kept for recognition: the maintenance name prefix before the rename. */
 	public const LEGACY_NAME_PREFIX = 'ElasticVue: ';
 
@@ -114,7 +117,11 @@ class Lifecycle {
 		return 'active';
 	}
 
-	/** Every host of the client: master, cluster, archive, servers, and hosts with no role. */
+	/**
+	 * Every host of the client: master, cluster, archive, servers, and hosts with no role. Not the
+	 * hosts the page removed and keeps (Removed): they stay Not monitored whatever the client's
+	 * status, so enabling the client never switches one of them on.
+	 */
 	private function hosts(array $now): array {
 		$out = [];
 		foreach (array_merge(array_filter([$now['master'], $now['cluster'], $now['ulm']]), array_values($now['machines'])) as $h) {
@@ -127,7 +134,7 @@ class Lifecycle {
 		}
 		// hostsIn has status and tags; the master found outside the group may not.
 		$ids = array_keys($out);
-		return $ids ? API::Host()->get(['output' => ['hostid', 'name', 'status'], 'hostids' => $ids, 'selectTags' => ['tag', 'value'], 'preservekeys' => true]) : [];
+		return $ids ? Removed::inUse(API::Host()->get(['output' => ['hostid', 'name', 'status'], 'hostids' => $ids, 'selectTags' => ['tag', 'value'], 'preservekeys' => true]) ?: []) : [];
 	}
 
 	/** The hosts a status change writes, hostid => name — what WriteCheck asks write permission on. */
