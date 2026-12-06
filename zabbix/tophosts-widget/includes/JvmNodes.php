@@ -3,6 +3,9 @@
 namespace Modules\EpTophosts\Includes;
 
 use API;
+use Modules\EpTophosts\Lib\Removed;
+
+require_once __DIR__.'/../lib/Removed.php';
 
 /**
  * Where Top hosts reads a server's JVM heap.
@@ -45,8 +48,9 @@ class JvmNodes {
 			return ['hosts' => [], 'items' => []];
 		}
 		$hosts = [];
-		foreach (API::Host()->get(['output' => ['hostid', 'host', 'name'], 'groupids' => array_keys($groups), 'selectHostGroups' => ['groupid', 'name'],
-				'preservekeys' => true]) ?: [] as $hostid => $h) {
+		// A cluster host ElasticPro removed is kept, disabled and tagged (Removed): its nodes are not ranked.
+		foreach (Removed::inUse(API::Host()->get(['output' => ['hostid', 'host', 'name'], 'groupids' => array_keys($groups), 'selectHostGroups' => ['groupid', 'name'],
+				'selectTags' => ['tag', 'value'], 'preservekeys' => true]) ?: []) as $hostid => $h) {
 			$client = array_values(array_intersect(array_column($h['hostgroups'] ?? [], 'name'), $groups))[0] ?? null;
 			if ($client !== null) {
 				$hosts[$hostid] = ['host' => (string) ($h['host'] ?? $h['name']), 'name' => (string) $h['name'], 'client' => $client];

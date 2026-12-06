@@ -64,8 +64,8 @@ class ClientActions {
 	 *
 	 * @param array $c  name, status, maintenance (or null), removed, changed, masterid
 	 * @param string $button  the class of each button
-	 * @param bool $admin  false for an ElasticPro operator: no Decommission, Restore, Delete for
-	 *                     good, Remove only in ElasticPro, Re-create, Accept removal or Put back —
+	 * @param bool $admin  false for an ElasticPro operator: no Decommission, Restore, Remove
+	 *                     client, Remove only in ElasticPro, Re-create, Accept removal or Put back —
 	 *                     those are an admin's (EpRole); the server refuses them to anyone else
 	 * @return string[]  HTML, one per action
 	 */
@@ -99,7 +99,7 @@ class ClientActions {
 		}
 		else {
 			if ($admin) $acts[] = self::post('ep.clients.status', _('Restore'), $v + ['op' => 'restore'], '', $button);
-			if ($admin) $acts[] = '<button type="button" class="'.$button.' ep-danger" data-open-delete="'.self::e($name).'">'.self::e(_('Delete for good…')).'</button>';
+			if ($admin) $acts[] = '<button type="button" class="'.$button.' ep-danger" data-open-delete="'.self::e($name).'">'.self::e(_('Remove client…')).'</button>';
 		}
 		// Last, and for every status: taking the client out of ElasticPro does not depend on whether
 		// it is monitored. It is a removal all the same, so an admin's (ClientRelease refuses others).
@@ -153,12 +153,12 @@ class ClientActions {
 		if (!$admin) {
 			return $h;
 		}
-		// Delete for good: the name typed to confirm.
+		// Remove client: the name typed to confirm. Its hosts are disabled and kept, never deleted.
 		$h .= '<dialog id="ep-delete" class="ep-dialog"><form method="post" action="'.$e(self::url('ep.clients.remove')).'">'.self::csrf('ep.clients.remove')
-			.'<input type="hidden" name="client" id="d-client"><h3>'.$e(_('Delete for good')).'</h3>'
-			.'<p>'.$e(_('The hosts this page made for this client are deleted, with their history. Hosts made by hand and the host group stay. A backup of the settings is taken first; the history cannot come back.')).'</p>'
+			.'<input type="hidden" name="client" id="d-client"><h3>'.$e(_('Remove client')).'</h3>'
+			.'<p>'.$e(_('The hosts this page made for this client are disabled — history kept; delete them in Zabbix by hand if you want them gone. They stay in their groups, tagged elasticpro:removed, and adding the client again takes them back. Hosts made by hand and the host group stay as they are. A backup of the settings is taken first.')).'</p>'
 			.'<div class="ep-drow"><label for="d-confirm">'.$e(_('Type the client\'s name')).'</label><input type="text" name="confirm" id="d-confirm" autocomplete="off"></div>'
-			.'<div class="ep-dfoot"><button type="button" class="ep-btn-alt" data-close>'.$e(_('Cancel')).'</button><button type="submit" id="d-go" class="ep-danger-btn" disabled>'.$e(_('Delete for good')).'</button></div></form></dialog>';
+			.'<div class="ep-dfoot"><button type="button" class="ep-btn-alt" data-close>'.$e(_('Cancel')).'</button><button type="submit" id="d-go" class="ep-danger-btn" disabled>'.$e(_('Remove client')).'</button></div></form></dialog>';
 		if (!$release) {
 			return $h;
 		}
@@ -168,7 +168,7 @@ class ClientActions {
 			.'<input type="hidden" name="client" id="r-client"><h3>'.$e(_('Remove only in ElasticPro')).'</h3>'
 			.'<ul class="ep-choices">'
 			.'<li><b>'.$e(_('Decommission')).'</b> — '.$e(_('the hosts stay in Zabbix, Not monitored; the client leaves the main list and can be restored.')).'</li>'
-			.'<li><b>'.$e(_('Delete for good')).'</b> — '.$e(_('deletes the hosts this page made, with their history; only for a decommissioned client.')).'</li>'
+			.'<li><b>'.$e(_('Remove client')).'</b> — '.$e(_('disables the hosts this page made and keeps them, with their history, tagged elasticpro:removed; only for a decommissioned client. Nothing is deleted.')).'</li>'
 			.'<li><b>'.$e(_('Remove only in ElasticPro')).'</b> — '.$e(_('the client leaves Cluster Management and the reports; every host stays and keeps being monitored.')).'</li></ul>'
 			.'<p>'.$e(_('The master host is unlinked from the master template (its items and history stay) and loses its ElasticPro macros. ElasticPro\'s own records of the client are removed, and a backup is taken first.')).'</p>'
 			.'<p class="ep-sub">'.$e(_('Stays in Zabbix, to delete by hand if you want: the client\'s dashboard and weekly report, its alert action and DL user group, maintenance periods, the cluster and server hosts with their templates and groups.')).'</p>'

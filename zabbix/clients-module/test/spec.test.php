@@ -8,7 +8,7 @@
  */
 namespace {
 	define('ZBX_MACRO_TYPE_TEXT', 0); define('ZBX_MACRO_TYPE_SECRET', 1); define('ZBX_MACRO_TYPE_VAULT', 2);
-	foreach (['GROUP_GUI_ACCESS_DISABLED' => 3, 'PERM_READ' => 2, 'MEDIA_STATUS_ACTIVE' => 0, 'EVENT_SOURCE_TRIGGERS' => 0, 'ACTION_STATUS_ENABLED' => 0,
+	foreach (['GROUP_GUI_ACCESS_DISABLED' => 3, 'GROUP_STATUS_ENABLED' => 0, 'GROUP_STATUS_DISABLED' => 1, 'ACTION_STATUS_DISABLED' => 1, 'PERM_READ' => 2, 'MEDIA_STATUS_ACTIVE' => 0, 'EVENT_SOURCE_TRIGGERS' => 0, 'ACTION_STATUS_ENABLED' => 0,
 		'ACTION_PAUSE_SUPPRESSED_TRUE' => 1, 'CONDITION_EVAL_TYPE_AND_OR' => 0, 'ZBX_CONDITION_TYPE_HOST_GROUP' => 0, 'CONDITION_OPERATOR_EQUAL' => 0,
 		'OPERATION_TYPE_RECOVERY_MESSAGE' => 11, 'ZBX_REPORT_PERIOD_WEEK' => 1, 'ZBX_REPORT_CYCLE_WEEKLY' => 1, 'ZBX_REPORT_STATUS_ENABLED' => 0,
 		'ZBX_WIDGET_FIELD_TYPE_GROUP' => 2] as $k => $v) { define($k, $v); }
@@ -558,13 +558,13 @@ namespace Modules\EpClients\Test {
 	$nowK['shared']['203.0.113.20'] = [$nowK['machines']['11'], $nowK['machines']['12'], $nowK['machines']['13']];
 	$rec = new Reconciler($spec);
 	['client' => $empty] = $spec->fromForm($form(['type' => 'On-Prem', 'ulm_bucket' => '', 'servers' => '[]']));
-	check('a save listing no servers deletes only page-made hosts that held a role — named first', $rec->plannedDeletes($empty, $nowK) === ['12' => 'k fwd', '14' => 'k-Parser-1']);
+	check('a save listing no servers removes only page-made hosts that held a role — named first', $rec->plannedRemovals($empty, $nowK) === ['12' => 'k fwd', '14' => 'k-Parser-1']);
 	['client' => $keep] = $spec->fromForm($form(['type' => 'On-Prem', 'ulm_bucket' => '', 'servers' => json_encode([['ip' => '203.0.113.20', 'roles' => ['forwarder']], ['ip' => '10.0.0.9', 'roles' => ['parser']]])]));
-	check('listing every server deletes nothing', $rec->plannedDeletes($keep, $nowK) === []);
+	check('listing every server removes nothing', $rec->plannedRemovals($keep, $nowK) === []);
 	['client' => $merge] = $spec->fromForm($form(['type' => 'On-Prem', 'ulm_bucket' => '', 'merge' => '203.0.113.20', 'servers' => json_encode([['ip' => '203.0.113.20', 'roles' => ['forwarder']], ['ip' => '10.0.0.9', 'roles' => ['parser']]])]));
-	check('a ticked merge names the hosts it deletes: all but the first', $rec->plannedDeletes($merge, $nowK) === ['12' => 'k fwd', '13' => 'k parser']);
+	check('a ticked merge names the hosts it disables: all but the first', $rec->plannedRemovals($merge, $nowK) === ['12' => 'k fwd', '13' => 'k parser']);
 	$hand = $nowK; $hand['machines']['14']['tags'] = []; $hand['shared'] = [];
-	check('a host made by hand is never planned for deletion', !isset($rec->plannedDeletes($empty, $hand)['14']));
+	check('a host made by hand is never planned for removal', !isset($rec->plannedRemovals($empty, $hand)['14']));
 	$problems = $rec->sharedProblems($keep + ['es_password' => ''], $nowK + ['cluster' => null]);
 	check('hosts sharing an IP without a ticked merge stop the save', (bool) preg_grep('/3 hosts share 203\.0\.113\.20/', $problems), $problems);
 
@@ -643,6 +643,7 @@ namespace Modules\EpClients\Test {
 		&& !AlertRouting::wanted(['{$EP.ALERT.DL}' => '1', '{$EP.DL}' => 'soc@acme.example', '{$EP.CLIENT.STATUS}' => 'decommissioned']));
 	$rp = AlertRouting::plan('acme', '42', 'soc@acme.example', '1');
 	check('the DL group reads only the client\'s host group and has no frontend', $rp['usergroup']['hostgroup_rights'] === [['id' => '42', 'permission' => 2]] && $rp['usergroup']['gui_access'] === 3);
+	check('and its users are enabled: a group turned off with the routing comes back on', $rp['usergroup']['users_status'] === 0);
 	check('the action takes only the client\'s group, and pauses in maintenance', $rp['action']['filter']['conditions'] === [['conditiontype' => 0, 'operator' => 0, 'value' => '42']]
 		&& $rp['action']['pause_suppressed'] === 1 && $rp['media'][0]['sendto'] === ['soc@acme.example']);
 	check('the weekly report needs a DL and stops once decommissioned', AlertRouting::reportWanted(['{$EP.REPORT.WEEKLY}' => '1', '{$EP.DL}' => 'soc@acme.example'])

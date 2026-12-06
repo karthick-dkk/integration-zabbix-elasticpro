@@ -57,7 +57,7 @@ class ClientSave extends Base {
 		}
 		$deletes = [];
 		if (!$errors && $now !== null) {
-			$deletes = $rec->plannedDeletes($client, $now);
+			$deletes = $rec->plannedRemovals($client, $now);
 			// Confirmed for exactly these hosts: a list that changed since asks again.
 			$sig = sha1(implode(',', array_keys($deletes)));
 			if ($deletes && (string) $this->getInput('confirm_delete', '') !== $sig) {

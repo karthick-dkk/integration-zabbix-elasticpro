@@ -4,6 +4,8 @@ namespace Modules\EpClients\Lib;
 
 use API;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * Clients as they are in Zabbix now, in the form's own terms — what the edit form shows, what an
  * export writes, what a backup keeps and what an import is compared with.
@@ -58,7 +60,8 @@ class ClientState {
 			return [];
 		}
 		$out = [];
-		foreach (API::Host()->get(['output' => ['hostid', 'host'], 'templateids' => array_column($tpl, 'templateid')]) as $host) {
+		// A cluster host the page removed and keeps (Removed) is no candidate: it is taken back by adding its client again.
+		foreach (Removed::inUse(API::Host()->get(['output' => ['hostid', 'host'], 'templateids' => array_column($tpl, 'templateid'), 'selectTags' => ['tag', 'value']]) ?: []) as $host) {
 			$m = $this->rec->macros($host['hostid']);
 			$name = ($m['{$GRP.CLIENT}'] ?? '') !== '' ? $m['{$GRP.CLIENT}'] : preg_replace('/(-ES-Cluster| cluster)$/', '', $host['host']);
 			if (!isset($clients[$name])) {

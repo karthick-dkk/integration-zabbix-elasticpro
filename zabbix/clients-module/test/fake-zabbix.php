@@ -23,8 +23,8 @@ foreach ([
 	'TRIGGER_VALUE_FALSE' => 0, 'TRIGGER_VALUE_TRUE' => 1,
 	'USER_TYPE_ZABBIX_USER' => 1, 'USER_TYPE_ZABBIX_ADMIN' => 2, 'USER_TYPE_SUPER_ADMIN' => 3,
 	'MEDIA_TYPE_EMAIL' => 0, 'MEDIA_TYPE_STATUS_ACTIVE' => 0, 'MEDIA_STATUS_ACTIVE' => 0,
-	'GROUP_GUI_ACCESS_DISABLED' => 3, 'PERM_READ' => 2,
-	'EVENT_SOURCE_TRIGGERS' => 0, 'ACTION_STATUS_ENABLED' => 0, 'ACTION_PAUSE_SUPPRESSED_TRUE' => 1,
+	'GROUP_GUI_ACCESS_DISABLED' => 3, 'PERM_READ' => 2, 'GROUP_STATUS_ENABLED' => 0, 'GROUP_STATUS_DISABLED' => 1,
+	'EVENT_SOURCE_TRIGGERS' => 0, 'ACTION_STATUS_ENABLED' => 0, 'ACTION_STATUS_DISABLED' => 1, 'ACTION_PAUSE_SUPPRESSED_TRUE' => 1,
 	'CONDITION_EVAL_TYPE_AND_OR' => 0, 'ZBX_CONDITION_TYPE_HOST_GROUP' => 0, 'CONDITION_OPERATOR_EQUAL' => 0,
 	'OPERATION_TYPE_MESSAGE' => 0, 'OPERATION_TYPE_RECOVERY_MESSAGE' => 11,
 	'MAINTENANCE_TYPE_NORMAL' => 0, 'MAINTENANCE_TYPE_NODATA' => 1, 'TIMEPERIOD_TYPE_ONETIME' => 3,
@@ -120,6 +120,19 @@ class Zbx {
 	public static $rules = [];
 	/** @var array globalmacroid => ['globalmacroid', 'macro', 'value', 'type'] */
 	public static $globals = [];
+	/**
+	 * The alert routing's objects (AlertRouting): user groups, users, trigger actions, media types,
+	 * roles, scheduled reports, dashboards — id => record. There is deliberately no user.delete and no
+	 * usergroup.delete, as there is no host.delete: the module may never call them, and a call the
+	 * fake does not implement throws.
+	 */
+	public static $usergroups = [];
+	public static $users = [];
+	public static $actions = [];
+	public static $mediatypes = [];
+	public static $roles = [];
+	public static $reports = [];
+	public static $dashboards = [];
 
 	public static function reset(): void {
 		self::$hosts = []; self::$templates = []; self::$groups = []; self::$macros = [];
@@ -128,6 +141,58 @@ class Zbx {
 		self::$readOnly = false; self::$hideTemplates = false; self::$nextId = 1;
 		self::$readOnlyGroups = []; self::$hiddenGroups = [];
 		self::$items = []; self::$rules = []; self::$globals = [];
+		self::$usergroups = []; self::$users = []; self::$actions = []; self::$mediatypes = []; self::$roles = [];
+		self::$reports = []; self::$dashboards = [];
+	}
+
+	/** An active Email media type and a User role, which AlertRouting needs to make a DL account. */
+	public static function addMailing(): void {
+		self::$mediatypes[self::id()] = ['type' => (string) MEDIA_TYPE_EMAIL, 'status' => (string) MEDIA_TYPE_STATUS_ACTIVE];
+		$rid = self::id();
+		self::$roles[$rid] = ['roleid' => $rid, 'type' => (string) USER_TYPE_ZABBIX_USER];
+	}
+
+	/** A user group, as Zabbix 7.0 ships "Disabled": users_status 1. */
+	public static function addUserGroup(string $name, int $usersStatus = 0): string {
+		$id = self::id();
+		self::$usergroups[$id] = ['usrgrpid' => $id, 'name' => $name, 'users_status' => (string) $usersStatus, 'gui_access' => '0', 'hostgroup_rights' => []];
+		return $id;
+	}
+
+	/** Whether Zabbix would let a user sign in and be sent alerts: no group of theirs disables its users. */
+	public static function userEnabled(string $userid): bool {
+		foreach (self::$users[$userid]['usrgrps'] as $g) {
+			if ((int) (self::$usergroups[$g['usrgrpid']]['users_status'] ?? 0) === GROUP_STATUS_DISABLED) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** get over one of the routing stores: filter, output, the selects AlertRouting asks for. */
+	public static function objGet(string $store, string $idField, array $p): array {
+		$out = [];
+		foreach (self::$$store as $id => $rec) {
+			if (isset($p['filter']) && !self::matchFilter($rec, (array) $p['filter'])) { continue; }
+			$row = [$idField => (string) $id];
+			foreach ((array) ($p['output'] ?? []) as $f) { if (array_key_exists($f, $rec)) { $row[$f] = $rec[$f]; } }
+			if (isset($p['selectHostGroupRights'])) { $row['hostgroup_rights'] = $rec['hostgroup_rights'] ?? []; }
+			if (isset($p['selectUsrgrps'])) { $row['usrgrps'] = $rec['usrgrps'] ?? []; }
+			if (isset($p['selectMedias'])) { $row['medias'] = $rec['medias'] ?? []; }
+			if (isset($p['selectPages'])) { $row['pages'] = $rec['pages'] ?? []; }
+			$out[] = $row;
+		}
+		if (isset($p['limit'])) { $out = array_slice($out, 0, (int) $p['limit']); }
+		return $out;
+	}
+
+	/** create or update over one of the routing stores: the fields given replace the record's. */
+	public static function objWrite(string $store, string $idField, array $p, string $plural): array {
+		$id = isset($p[$idField]) ? (string) $p[$idField] : self::id();
+		$rec = (self::$$store[$id] ?? [$idField => $id]);
+		foreach ($p as $k => $v) { $rec[$k] = is_array($v) ? $v : (string) $v; }
+		self::$$store[$id] = $rec;
+		return [$plural => [$id]];
 	}
 
 	/** An item on a host or template. */
@@ -465,16 +530,6 @@ class Zbx {
 		return ['hostids' => $ids];
 	}
 
-	public static function hostDelete(array $ids): array {
-		foreach (self::vals($ids) as $id) {
-			unset(self::$hosts[$id]);
-			foreach (self::$macros as $mid => $m) {
-				if ($m['hostid'] === $id) { unset(self::$macros[$mid]); }
-			}
-		}
-		return ['hostids' => self::vals($ids)];
-	}
-
 	public static function groupGet(array $p): array {
 		$out = [];
 		foreach (self::$groups as $id => $name) {
@@ -638,7 +693,6 @@ class ZbxResource {
 			case 'Host.update': return \Zbx::hostUpdate((array) $p);
 			case 'Host.massAdd': return \Zbx::hostMassAdd((array) $p);
 			case 'Host.massRemove': return \Zbx::hostMassRemove((array) $p);
-			case 'Host.delete': return \Zbx::hostDelete((array) $p);
 			case 'HostGroup.get': return \Zbx::groupGet((array) $p);
 			case 'HostGroup.create': return \Zbx::groupCreate((array) $p);
 			case 'HostInterface.get': return \Zbx::interfaceGet((array) $p);
@@ -663,6 +717,20 @@ class ZbxResource {
 			case 'ItemPrototype.get': return [];
 			case 'Trigger.get': return [];
 			case 'Task.create': return ['taskids' => []];
+			// The alert routing. No User.delete, UserGroup.delete or Host.delete: ElasticPro deletes none of them.
+			case 'UserGroup.get': return \Zbx::objGet('usergroups', 'usrgrpid', (array) $p);
+			case 'UserGroup.create': return \Zbx::objWrite('usergroups', 'usrgrpid', (array) $p, 'usrgrpids');
+			case 'UserGroup.update': return \Zbx::objWrite('usergroups', 'usrgrpid', (array) $p, 'usrgrpids');
+			case 'User.get': return \Zbx::objGet('users', 'userid', (array) $p);
+			case 'User.create': return \Zbx::objWrite('users', 'userid', (array) $p, 'userids');
+			case 'User.update': return \Zbx::objWrite('users', 'userid', (array) $p, 'userids');
+			case 'Action.get': return \Zbx::objGet('actions', 'actionid', (array) $p);
+			case 'Action.create': return \Zbx::objWrite('actions', 'actionid', (array) $p, 'actionids');
+			case 'Action.update': return \Zbx::objWrite('actions', 'actionid', (array) $p, 'actionids');
+			case 'MediaType.get': return \Zbx::objGet('mediatypes', 'mediatypeid', (array) $p);
+			case 'Role.get': return \Zbx::objGet('roles', 'roleid', (array) $p);
+			case 'Report.get': return \Zbx::objGet('reports', 'reportid', (array) $p);
+			case 'Dashboard.get': return \Zbx::objGet('dashboards', 'dashboardid', (array) $p);
 		}
 		// Never an empty array for something the fake does not model: that is how a fake
 		// starts passing tests for code it is not exercising.

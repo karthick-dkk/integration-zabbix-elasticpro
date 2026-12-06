@@ -175,26 +175,26 @@ else {
 				$changes[] = [new CTag('b', true, _('New client')), ' — ', _('held back because of the overlap above.')];
 			}
 			$hosts = [];
-			$deletes = false;
+			$removes = false;
 			foreach ($r['diff']['hosts'] ?? [] as $h) {
 				switch ($h['change']) {
 					case 'add': $hosts[] = (new CSpan('+ '.$h['ip'].' · '.$h['roles'].(($h['as'] ?? '') !== '' ? ' · '.$h['as'] : '')))->addClass('ep-new-text'); break;
 					case 'rename': $hosts[] = (new CSpan('✎ '.($h['host'] ?? $h['ip']).' → '.$h['as']))->addClass('ep-muted'); break;
 					case 'role': $hosts[] = (new CSpan('↻ '.($h['host'] ?? $h['ip']).' · '.(isset($h['was']) ? $h['was'].' → ' : '').$h['roles']))->addClass('ep-muted'); break;
 					case 'detail': $hosts[] = (new CSpan('· '.($h['host'] ?? $h['ip']).' — '._('services, notes or attributes')))->addClass('ep-muted'); break;
-					case 'delete': $deletes = true; $hosts[] = (new CSpan('− '.$h['host'].' ('.$h['ip'].') — '._('deleted with its history')))->addClass('ep-bad-text'); break;
+					case 'disable': $removes = true; $hosts[] = (new CSpan('− '.$h['host'].' ('.$h['ip'].') — '._('disabled — history kept; delete it in Zabbix by hand if you want it gone')))->addClass('ep-bad-text'); break;
 					default: $hosts[] = (new CSpan('· '.$h['host'].' — '._('made by hand, left as it is')))->addClass('ep-muted');
 				}
 			}
-			// A change that deletes a host, or a new client held back by an overlap, is never ticked for
+			// A change that disables a host, or a new client held back by an overlap, is never ticked for
 			// you. Keyed by client: Zabbix's list-table script treats "apply[]" boxes as one and would
 			// untick them all together; it finds each box by the id "apply_<key>".
-			$box = (new CCheckBox('apply['.$r['name'].']', '1'))->setChecked(!$deletes && $r['status'] !== 'new')->setId('apply_'.$r['name']);
+			$box = (new CCheckBox('apply['.$r['name'].']', '1'))->setChecked(!$removes && $r['status'] !== 'new')->setId('apply_'.$r['name']);
 			$t->addRow([$box, [new CTag('b', true, $r['name']), ' ', (new CSpan($r['type']))->addClass('ep-pill')],
 				$changes ? $list($changes, 'ep-plain') : '—', $hosts ? $list($hosts, 'ep-plain') : '—']);
 		}
 		$confirm->addItem((new CDiv($t))->addClass('ep-table-wrap'))->addItem((new CDiv([
-			(new CSpan(_('Unticked clients stay as they are. A change that deletes a host, and a new client with an overlap, are never ticked for you. A backup of every client is taken before applying.')))->addClass('ep-muted ep-grow'),
+			(new CSpan(_('Unticked clients stay as they are. A change that disables a host, and a new client with an overlap, are never ticked for you. No host is ever deleted. A backup of every client is taken before applying.')))->addClass('ep-muted ep-grow'),
 			new CRedirectButton(_('Cancel changes'), $url('ep.clients.list')), ' ',
 			new CSubmit('apply-selected', _('Apply ticked changes'))
 		]))->addClass('ep-actions'));

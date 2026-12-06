@@ -227,6 +227,6 @@ Recorded so it is not mistaken for passing: nothing below has been executed.
 - Every rendered page, the permissions matrix for three user types, real CSRF enforcement, the dark
   theme, and the widget **edit forms** — a `CWidgetFieldIntegerBox` mistake shows up as a blank
   widget and nowhere else.
-- The destructive paths (restore, delete-for-good, re-create) against real Zabbix history.
+- The removal paths (restore, remove client, re-create) against real Zabbix history.
 
 `docs/TEST-CASES.md` covers all of it as 318 executable cases.

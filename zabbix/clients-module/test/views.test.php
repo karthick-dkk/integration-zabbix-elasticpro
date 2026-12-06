@@ -131,7 +131,7 @@ namespace Modules\EpClients\Test {
 	preg_match_all('~<tr data-tabs=.*?</tr>~s', $lb, $rows);
 	check('the list has a row per client', count($rows[0]) === 5, count($rows[0]));
 	$acts = fn(string $row) => preg_match('~<div class="ep-acts">(.*?)</div></td></tr>~s', $row, $m) ? $m[1] : '';
-	foreach (['Maintenance…', 'Extend…', 'Disable', 'Enable', 'Dashboard', 'Clone', 'Put back', 'Decommission', 'Restore', 'Delete for good…', 'End maintenance'] as $text) {
+	foreach (['Maintenance…', 'Extend…', 'Disable', 'Enable', 'Dashboard', 'Clone', 'Put back', 'Decommission', 'Restore', 'Remove client…', 'End maintenance'] as $text) {
 		foreach ($rows[0] as $i => $row) {
 			if ($i === 4) { continue; }
 			check("row $i has no \"$text\" action: those are on the client's page", !preg_match('~>'.preg_quote($text, '~').'</(a|button)>~u', $acts($row)));
@@ -226,7 +226,7 @@ namespace Modules\EpClients\Test {
 	check('an existing client has "Remove only in ElasticPro…" in the header, and a dialog that names the three ways and what stays',
 		str_contains($head, 'data-open-release="acme"') && str_contains($head, '>Remove only in ElasticPro…<') && str_contains($pb, 'id="ep-release"')
 		&& str_contains($pb, 'action=ep.clients.release') && str_contains($pb, 'value="tok-ep.clients.release"') && str_contains($pb, 'name="confirm" id="r-confirm"')
-		&& str_contains($pb, '<b>Decommission</b>') && str_contains($pb, '<b>Delete for good</b>') && str_contains($pb, '<b>Remove only in ElasticPro</b>')
+		&& str_contains($pb, '<b>Decommission</b>') && str_contains($pb, '<b>Remove client</b>') && str_contains($pb, '<b>Remove only in ElasticPro</b>')
 		&& str_contains($pb, 'Stays in Zabbix') && str_contains($pb, 'id="r-go" class="ep-danger-btn" disabled'));
 	check('it is offered for every status', str_contains(render('ep.clients.edit', $edit(['status' => 'disabled'])), 'data-open-release="acme"')
 		&& str_contains(render('ep.clients.edit', $edit(['status' => 'decommissioned'])), 'data-open-release="acme"'));
@@ -237,7 +237,7 @@ namespace Modules\EpClients\Test {
 		str_contains($ope, 'data-open-maint="acme"') && str_contains($ope, 'name="op" value="disable"') && str_contains($ope, '>Clone<') && str_contains($ope, 'host.dashboard.view')
 		&& str_contains($ope, 'id="ep-maint"') && !str_contains($ope, 'data-open-release') && !str_contains($ope, 'id="ep-release"') && !str_contains($ope, 'id="ep-delete"'), $ope);
 	$opg = body(render('ep.clients.edit', $edit(['status' => 'decommissioned', 'can_remove' => false])));
-	check('operator: a decommissioned client offers neither Restore nor Delete for good', !str_contains($opg, 'name="op" value="restore"') && !str_contains($opg, 'data-open-delete') && !str_contains($opg, 'id="ep-delete"'));
+	check('operator: a decommissioned client offers neither Restore nor Remove client', !str_contains($opg, 'name="op" value="restore"') && !str_contains($opg, 'data-open-delete') && !str_contains($opg, 'id="ep-delete"'));
 	$opl = body(render('ep.clients.list', ['can_remove' => false] + $listData(true)));
 	check('operator: the list links nowhere an operator is refused — no Discover, Import, Roles, Backups or master template, no delete dialog',
 		!str_contains($opl, 'ep.clients.discover') && !str_contains($opl, 'ep.clients.import') && !str_contains($opl, 'ep.clients.roles') && !str_contains($opl, 'ep.clients.backups')
@@ -251,7 +251,7 @@ namespace Modules\EpClients\Test {
 	check('disabled: the badge, and Enable and Decommission instead of Disable', str_contains($off, 'ep-st-off') && str_contains($off, '>Disabled<') && str_contains($off, 'name="op" value="enable"')
 		&& str_contains($off, 'name="op" value="decommission"') && !str_contains(body($off), 'name="op" value="disable"'));
 	$gone = render('ep.clients.edit', $edit(['status' => 'decommissioned']));
-	check('decommissioned: the badge, Restore, and Delete for good…', str_contains($gone, 'ep-st-decom') && str_contains($gone, 'name="op" value="restore"') && str_contains($gone, 'data-open-delete="acme"'));
+	check('decommissioned: the badge, Restore, and Remove client…', str_contains($gone, 'ep-st-decom') && str_contains($gone, 'name="op" value="restore"') && str_contains($gone, 'data-open-delete="acme"'));
 	$changed = render('ep.clients.edit', $edit(['changed' => [['name' => 'a', 'now' => 'b', 'why' => 'renamed']]]));
 	check('changed outside: Put back is offered, with the list\'s confirmation', str_contains($changed, 'name="op" value="putback"') && str_contains($changed, 'changed outside this page, as the page last saw them'));
 	$removed = render('ep.clients.edit', $edit(['removed' => [['name' => 'acme-ES-1', 'ip' => '10.0.0.1']]]));
@@ -483,7 +483,7 @@ namespace Modules\EpClients\Test {
 		&& str_contains($eb, 'Servers, row 14 (10.0.0.31): Role 2 is &quot;ES Hot&quot; — not one of the roles.') && str_contains($eb, 'ep-card ep-wide') && str_contains($eb, 'Not read: Sample.'));
 	$pending = [['name' => 'acme', 'status' => 'update', 'type' => 'DI', 'warnings' => [], 'diff' => ['fields' => [['field' => 'Type', 'old' => 'CI', 'new' => 'DI']],
 		'hosts' => [['change' => 'add', 'ip' => '10.0.0.9', 'roles' => 'Parser']]]],
-		['name' => 'globex', 'status' => 'update', 'type' => 'On-Prem', 'warnings' => [], 'diff' => ['fields' => [], 'hosts' => [['change' => 'delete', 'ip' => '10.0.0.5', 'host' => 'globex-Parser-1', 'roles' => 'Parser']]]]];
+		['name' => 'globex', 'status' => 'update', 'type' => 'On-Prem', 'warnings' => [], 'diff' => ['fields' => [], 'hosts' => [['change' => 'disable', 'ip' => '10.0.0.5', 'host' => 'globex-Parser-1', 'roles' => 'Parser']]]]];
 	$done = render('ep.clients.import', $importData(['stage' => 'done', 'file' => 'clients.xlsx', 'plan' => ['rows' => $pending, 'errors' => [], 'ignored' => []], 'pending' => $pending,
 		'token' => 'abc123', 'backup' => 'b1', 'added' => [['name' => 'bajaj', 'done' => ['Created bajaj.'], 'problems' => []]],
 		'sheets' => [['name' => 'Clients', 'rows' => 3, 'new' => 1, 'changed' => 1, 'errors' => 0]]]));
@@ -494,7 +494,8 @@ namespace Modules\EpClients\Test {
 		&& str_contains($db, '<input type="checkbox" name="apply[acme]" value="1" checked="checked" id="apply_acme">')
 		&& str_contains($db, '<input type="checkbox" name="apply[globex]" value="1" id="apply_globex">') && str_contains($db, '<button type="submit" name="apply-selected">Apply ticked changes</button>'), $db);
 	check('import: new clients added straight away, read back, after a backup', str_contains($db, 'Backup taken.') && str_contains($db, '1 new client added: bajaj.') && str_contains($db, 'Read back — matches the file.'));
-	check('import: a deleted host is named and not ticked for you', str_contains($db, '− globex-Parser-1 (10.0.0.5) — deleted with its history'));
+	check('import: a host to disable is named and not ticked for you', str_contains($db, '− globex-Parser-1 (10.0.0.5) — disabled — history kept; delete it in Zabbix by hand if you want it gone')
+		&& !str_contains($db, 'deleted with its history'));
 
 	// A new client Zabbix refused: never counted as added, shown as an error with what exists now.
 	$refused = render('ep.clients.import', $importData(['stage' => 'done', 'file' => 'clients.xlsx', 'plan' => ['rows' => [], 'errors' => [], 'ignored' => []],

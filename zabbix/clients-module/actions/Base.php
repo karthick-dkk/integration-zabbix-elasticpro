@@ -53,7 +53,7 @@ abstract class Base extends CController {
 
 	/**
 	 * Whether this person may do the admin-level things on a page an operator may otherwise
-	 * edit: decommission, restore, delete for good. The same answer, held to the higher bar.
+	 * edit: decommission, restore, remove client. The same answer, held to the higher bar.
 	 */
 	public function canRemove(): bool {
 		return EpRole::current()->decision($this->user(), (int) $this->getUserType(), true, EpRole::NEED_ADMIN, EpRole::zabbixRoleName(),

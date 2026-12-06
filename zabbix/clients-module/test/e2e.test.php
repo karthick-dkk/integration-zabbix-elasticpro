@@ -24,10 +24,10 @@ namespace {
 	require __DIR__.'/fake-zabbix.php';
 }
 namespace Modules\EpClients\Test {
-	foreach (['Store', 'Settings', 'Roles', 'ColumnSettings', 'Forecast', 'ClientTypes', 'MasterTemplate', 'DevicesTemplate', 'JumpTemplate', 'ClusterTemplate', 'ClientSpec', 'Csv', 'Zip', 'Xlsx', 'Workbook', 'Backups', 'Reconciler', 'DefaultCredential', 'Lifecycle', 'Registry', 'History', 'SetupChecks', 'AlertRouting', 'ClientState', 'Importer', 'TemplateInstaller', 'TemplateMap', 'WriteCheck', 'EpRole', 'TemplateMove', 'Missing', 'ClusterSecret', 'Jev', 'Discovery'] as $lib) {
+	foreach (['Store', 'Settings', 'Roles', 'ColumnSettings', 'Forecast', 'ClientTypes', 'Bars', 'ClientData', 'MasterTemplate', 'DevicesTemplate', 'JumpTemplate', 'ClusterTemplate', 'ClientSpec', 'Csv', 'Zip', 'Xlsx', 'Workbook', 'Backups', 'Reconciler', 'DefaultCredential', 'Lifecycle', 'Registry', 'History', 'SetupChecks', 'AlertRouting', 'ClientState', 'Importer', 'TemplateInstaller', 'TemplateMap', 'WriteCheck', 'EpRole', 'TemplateMove', 'Missing', 'ClusterSecret', 'Jev', 'Discovery'] as $lib) {
 		require __DIR__.'/../lib/'.$lib.'.php';
 	}
-	use Modules\EpClients\Lib\{AlertRouting, Backups, ClientSpec, ClientState, Csv, Settings, Importer, Workbook, Xlsx, JumpTemplate, Lifecycle, MasterTemplate, Reconciler, Roles, SetupChecks, Store, TemplateInstaller, TemplateMap, ClusterTemplate, DevicesTemplate, WriteCheck, Discovery};
+	use Modules\EpClients\Lib\{AlertRouting, Removed, Backups, ClientSpec, ClientState, Csv, Settings, Importer, Workbook, Xlsx, JumpTemplate, Lifecycle, MasterTemplate, Reconciler, Roles, SetupChecks, Store, TemplateInstaller, TemplateMap, ClusterTemplate, DevicesTemplate, WriteCheck, Discovery};
 
 	$failed = 0; $passed = 0; $scene = '';
 	function check(string $what, bool $ok, $detail = null): void {
@@ -362,7 +362,7 @@ namespace Modules\EpClients\Test {
 		&& $now['machines'][$lookalike]['_roles'] === []);
 	check('isManaged says no', !Reconciler::isManaged($now['machines'][$lookalike]));
 	$c = $client($form('acme', ['es_url' => '', 'servers' => json_encode([['ip' => '10.40.0.9', 'roles' => ['parser']]])]));
-	check('a save that does not list its IP never plans to delete it', $r->plannedDeletes($c, $now) === [], $r->plannedDeletes($c, $now));
+	check('a save that does not list its IP never plans to delete it', $r->plannedRemovals($c, $now) === [], $r->plannedRemovals($c, $now));
 	$rr = $rec();
 	$rr->apply($c);
 	check('it is still there afterwards, under its own name', isset(\Zbx::$hosts[$lookalike]) && \Zbx::$hosts[$lookalike]['host'] === 'acme-Parser-3');
@@ -415,7 +415,7 @@ namespace Modules\EpClients\Test {
 		&& count($rec()->current('acme-eu')['machines']) === 1);
 	$c = $client($form('acme', ['es_url' => '', 'servers' => json_encode([['ip' => '10.50.0.1', 'roles' => ['parser']]])]));
 	$r = $rec();
-	check('saving acme plans to delete nothing of acme-eu\'s', $r->plannedDeletes($c, $r->current('acme')) === []);
+	check('saving acme plans to delete nothing of acme-eu\'s', $r->plannedRemovals($c, $r->current('acme')) === []);
 	$rr = $rec();
 	$rr->apply($c);
 	check('and acme-eu\'s parser keeps its name', \Zbx::byHost('acme-eu-Parser-1') !== null);
@@ -441,7 +441,7 @@ namespace Modules\EpClients\Test {
 	/*
 	 * Several hosts on one IP: the usual cause is a host built by hand beside one this page made,
 	 * or a VM rebuilt under a new name. A save must refuse until the operator says which way, and
-	 * a merge must name every host it would delete before it deletes one.
+	 * a merge must name every host it would disable before it disables one — and delete none.
 	 */
 	$begin('two hosts, one IP');
 	\Zbx::addHost(['host' => 'acme-Master', 'groups' => ['acme', Reconciler::MASTERS_GROUP], 'templates' => [MasterTemplate::NAME],
@@ -464,13 +464,18 @@ namespace Modules\EpClients\Test {
 	$problems = $r->problems($c, $now);
 	check('without the merge tick the save is refused, naming both hosts',
 		(bool) preg_grep('/2 hosts share 10\.60\.0\.7 \("acme-Parser-1", "acme-Parser-2"\)/', $problems), $problems);
-	check('and nothing is planned for deletion while it is refused', $r->plannedDeletes($c, $now) === [], $r->plannedDeletes($c, $now));
+	check('and nothing is planned for removal while it is refused', $r->plannedRemovals($c, $now) === [], $r->plannedRemovals($c, $now));
 	$merged = $client($form('acme', ['es_url' => '', 'servers' => $servers, 'merge' => '10.60.0.7']));
 	check('with the tick the save is allowed', $rec()->problems($merged, $rec()->current('acme')) === []);
-	check('and names the host it will delete: all but the first', $rec()->plannedDeletes($merged, $rec()->current('acme')) === [$twin => 'acme-Parser-2']);
+	check('and names the host it will disable: all but the first', $rec()->plannedRemovals($merged, $rec()->current('acme')) === [$twin => 'acme-Parser-2']);
 	$rr = $rec();
 	$rr->apply($merged);
-	check('after the merge the oldest host is the one left, with its history', isset(\Zbx::$hosts[$keep]) && !isset(\Zbx::$hosts[$twin]));
+	check('after the merge the oldest host is the one in use, with its history', isset(\Zbx::$hosts[$keep]) && (int) \Zbx::$hosts[$keep]['status'] === HOST_STATUS_MONITORED);
+	check('and the twin is disabled and kept, tagged merged — never deleted', isset(\Zbx::$hosts[$twin]) && (int) \Zbx::$hosts[$twin]['status'] === HOST_STATUS_NOT_MONITORED
+		&& preg_match('/^\d{4}-\d{2}-\d{2} merged$/', Removed::value(\Zbx::$hosts[$twin])), \Zbx::$hosts[$twin]['tags']);
+	check('the next read sees one server on that IP and nothing to merge', $rec()->current('acme')['shared'] === [] && count($rec()->current('acme')['machines']) === 1);
+	check('so the next save is not refused, and plans to remove nothing', $rec()->problems($c, $rec()->current('acme')) === []
+		&& $rec()->plannedRemovals($c, $rec()->current('acme')) === [], $rec()->problems($c, $rec()->current('acme')));
 	// A duplicate an operator built by hand is not this page's to delete, tick or no tick.
 	$begin('a hand-made host shares the IP');
 	\Zbx::addHost(['host' => 'acme-Master', 'groups' => ['acme', Reconciler::MASTERS_GROUP], 'templates' => [MasterTemplate::NAME],
@@ -483,8 +488,8 @@ namespace Modules\EpClients\Test {
 	$problems = $r->problems($merged, $r->current('acme'));
 	check('the merge is refused, and says to remove it by hand first',
 		(bool) preg_grep('/"parser-by-hand" shares 10\.60\.0\.7 but was made by hand/', $problems), $problems);
-	check('it is never in the planned deletions', $rec()->plannedDeletes($merged, $rec()->current('acme')) === [],
-		$rec()->plannedDeletes($merged, $rec()->current('acme')));
+	check('it is never in the planned deletions', $rec()->plannedRemovals($merged, $rec()->current('acme')) === [],
+		$rec()->plannedRemovals($merged, $rec()->current('acme')));
 
 	/*
 	 * A visible name a host in another client already carries. Zabbix refuses a collision on
@@ -720,14 +725,14 @@ namespace Modules\EpClients\Test {
 	check('a clients.csv with no servers.csv is read without error', $plan['errors'] === [], $plan['errors']);
 	check('and keeps all three servers — nothing is removed', count(json_decode($plan['rows'][0]['form']['servers'], true)) === 3,
 		$plan['rows'][0]['form']['servers']);
-	check('so there is nothing to delete in its plan',
-		array_filter($plan['rows'][0]['diff']['hosts'] ?? [], fn($h) => $h['change'] === 'delete') === []);
+	check('so there is nothing to disable in its plan',
+		array_filter($plan['rows'][0]['diff']['hosts'] ?? [], fn($h) => in_array($h['change'], ['delete', 'disable'], true)) === []);
 	// A short servers.csv does change the list, and every host that would go has to be named.
 	$short = Csv::parseServers("client,ip,roles\nacme,10.110.0.1,parser\n", $roles);
 	$plan2 = (new Importer($spec, $state($rec())))->analyze(Csv::parse("client,type\nacme,On-Prem\n", $roles), $short);
 	check('a short servers.csv is read without error', $plan2['errors'] === [], $plan2['errors']);
 	check('it is an update, not something applied straight away', $plan2['rows'][0]['status'] === 'update');
-	$deletes = array_values(array_filter($plan2['rows'][0]['diff']['hosts'], fn($h) => $h['change'] === 'delete'));
+	$deletes = array_values(array_filter($plan2['rows'][0]['diff']['hosts'], fn($h) => $h['change'] === 'disable'));
 	check('and both hosts that would go are named, by host name and IP', count($deletes) === 2
 		&& array_column($deletes, 'host') === ['acme-Parser-2', 'acme-Parser-3'], $deletes);
 	check('the import itself changed nothing — checking a file is a read', \Zbx::$wrote === [], \Zbx::$wrote);
@@ -1375,6 +1380,197 @@ namespace Modules\EpClients\Test {
 	$begin('the master template install');
 	$groups = TemplateInstaller::templateGroups(Roles::defaults());
 	check('the template groups install() writes into are read from the exports', $groups === ['Templates/Applications'], $groups);
+
+	/* ======================================================================================
+	 *  NOTHING IS EVER DELETED (2.1.22)
+	 *
+	 *  The owner's rule: ElasticPro never deletes a host, a user or a user group in Zabbix. Where
+	 *  this page used to delete, it disables and tags elasticpro:removed, and takes the same host
+	 *  back when it is wanted again. The fake has no host.delete, user.delete or usergroup.delete
+	 *  at all, so a call to one throws and fails the scenario that made it.
+	 * ====================================================================================== */
+
+	$noDeletes = function (): bool {
+		foreach (\Zbx::$calls as [$key]) {
+			if (preg_match('/^(Host|User|UserGroup)\.delete$/', $key)) { return false; }
+		}
+		return true;
+	};
+	$today = date('Y-m-d');
+	$nodelForm = fn(array $over = []) => $form('nodel', array_merge(['type' => 'DI', 'ulm_bucket' => 'nodel-archive', 'ulm_region' => 'ap-south-1',
+		'servers' => json_encode([['ip' => '10.70.0.1', 'roles' => ['parser']], ['ip' => '10.70.0.2', 'roles' => ['parser']]])], $over));
+
+	$begin('removing a client disables and keeps its hosts; adding it again takes them back');
+	\Zbx::addHost(['host' => 'other-Master', 'groups' => ['other', Reconciler::MASTERS_GROUP], 'templates' => [MasterTemplate::NAME],
+		'tags' => [Reconciler::MANAGED, ['tag' => 'ep-client', 'value' => 'other'], ['tag' => 'ep-kind', 'value' => 'master']], 'macros' => ['{$GRP.CLIENT}' => 'other']]);
+	$rec()->apply($client($nodelForm()));
+	$before = $rec()->current('nodel');
+	$ids = array_merge([$before['master']['hostid'], $before['cluster']['hostid'], $before['ulm']['hostid']], array_keys($before['machines']));
+	check('the client is made: master, cluster, log archive and two servers', count($ids) === 5 && count(array_unique($ids)) === 5, $ids);
+	$hostCount = count(\Zbx::$hosts);
+	$groupsBefore = array_map(fn($id) => array_column(\Zbx::$hosts[$id]['hostgroups'], 'name'), $ids);
+	$macrosBefore = \Zbx::macrosOf($before['master']['hostid']);
+	$life = new Lifecycle($rec());
+	$life->disable('nodel');
+	(new Lifecycle($rec()))->decommission('nodel');
+	\Zbx::$calls = [];
+	$rr = $rec();
+	$rr->remove('nodel');
+	check('removing calls no delete of any kind', $noDeletes() && !in_array('Host.delete', \Zbx::$wrote, true), array_column(\Zbx::$calls, 0));
+	check('every host is still in Zabbix', count(\Zbx::$hosts) === $hostCount && array_diff($ids, array_keys(\Zbx::$hosts)) === []);
+	check('every one is Not monitored', array_filter($ids, fn($id) => (int) \Zbx::$hosts[$id]['status'] !== HOST_STATUS_NOT_MONITORED) === []);
+	check('every one is tagged elasticpro:removed = today client removed',
+		array_filter($ids, fn($id) => Removed::value(\Zbx::$hosts[$id]) !== $today.' client removed') === [], array_map(fn($id) => \Zbx::tagsOf($id), $ids));
+	check('the tag is added beside the host\'s own tags, which are kept', in_array('ep-client=nodel', \Zbx::tagsOf($ids[0]), true)
+		&& in_array('managed-by=elasticpro-clients', \Zbx::tagsOf($ids[3]), true), \Zbx::tagsOf($ids[3]));
+	check('each host is still in all its groups', array_map(fn($id) => array_column(\Zbx::$hosts[$id]['hostgroups'], 'name'), $ids) === $groupsBefore);
+	check('and the master host keeps its macros', \Zbx::macrosOf($before['master']['hostid']) === $macrosBefore + ['{$EP.CLIENT.STATUS}' => 'decommissioned']
+		|| array_diff_key($macrosBefore, \Zbx::macrosOf($before['master']['hostid'])) === []);
+	check('the save says what it did, and that deleting is by hand', count(preg_grep('/disabled and kept, with its history \(client removed\); delete it in Zabbix by hand/', $rr->done())) === 5, $rr->done());
+	$gone = $rec()->current('nodel');
+	check('the client is no longer listed', !isset($state($rec())->clients()['nodel']) && isset($state($rec())->clients()['other']));
+	check('nor is its group a client\'s group', !in_array('nodel', $rec()->clientGroups(), true));
+	check('current() sees none of its hosts as in use', $gone['master'] === null && $gone['cluster'] === null && $gone['ulm'] === null && $gone['machines'] === []);
+	check('and keeps them apart, as removed', $gone['removed']['master']['hostid'] === $ids[0] && $gone['removed']['cluster']['hostid'] === $ids[1]
+		&& $gone['removed']['ulm']['hostid'] === $ids[2] && array_keys($gone['removed']['servers']) == array_slice($ids, 3));
+	check('the master host by its old name is not taken for a client either', Reconciler::masterHosts(['output' => ['hostid']]) !== [] 
+		&& !in_array($ids[0], array_column(Reconciler::masterHosts(['output' => ['hostid']]), 'hostid'), true));
+	check('the clusters with no client yet do not offer its removed cluster host', !in_array('nodel', array_column($state($rec())->candidates([]), 'name'), true));
+	check('the report widgets list no such client', !in_array('nodel', array_column(\Modules\EpClients\Lib\ClientData::clients(Settings::all(), [], true)[1], 'name'), true));
+	// Removing again is a no-op: a removed host is not disabled twice.
+	\Zbx::$wrote = [];
+	$rec()->remove('nodel');
+	check('removing it again writes nothing', \Zbx::$wrote === [], \Zbx::$wrote);
+
+	// Adding it again: the same hosts come back, none is made twice.
+	$again = $client($nodelForm());
+	$rAdd = $rec();
+	$nowAdd = $rAdd->current('nodel');
+	check('Add is allowed: the client does not "exist already"', $nowAdd['master'] === null);
+	check('and nothing stops the save: no name clash with its own removed hosts', $rAdd->problems($again, $nowAdd) === [], $rAdd->problems($again, $nowAdd));
+	check('nothing is planned for removal', $rAdd->plannedRemovals($again, $nowAdd) === []);
+	check('the write check names the hosts it takes back', array_diff($ids, array_keys(WriteCheck::forSave($rAdd, $spec, $again, $nowAdd)['hosts'])) === []);
+	\Zbx::$calls = [];
+	$rAdd->apply($again);
+	check('adding it again calls no delete either', $noDeletes());
+	check('no host was created', count(\Zbx::$hosts) === $hostCount && !\Zbx::calls('Host.create'), \Zbx::calls('Host.create'));
+	check('every host is monitored again', array_filter($ids, fn($id) => (int) \Zbx::$hosts[$id]['status'] !== HOST_STATUS_MONITORED) === []);
+	check('and carries no elasticpro:removed tag', array_filter($ids, fn($id) => Removed::isRemoved(\Zbx::$hosts[$id])) === []);
+	check('the client is active again, by its macro', \Zbx::macrosOf($ids[0])['{$EP.CLIENT.STATUS}'] === 'active', \Zbx::macrosOf($ids[0]));
+	check('and on every host\'s tag', array_filter($ids, fn($id) => !in_array('ep-status=active', \Zbx::tagsOf($id), true)) === [], array_map(fn($id) => \Zbx::tagsOf($id), $ids));
+	check('the client is listed again, with the same hosts', isset($state($rec())->clients()['nodel'])
+		&& $rec()->current('nodel')['master']['hostid'] === $ids[0] && array_keys($rec()->current('nodel')['machines']) == array_slice($ids, 3));
+	check('the save says it took them back', count(preg_grep('/taken back: monitored again/', $rAdd->done())) === 5, $rAdd->done());
+
+	$begin('a server whose roles are gone is disabled and kept; listed again it is taken back');
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem'])));
+	$p1 = \Zbx::byHost('10.70.0.1')['hostid'];
+	$p2 = \Zbx::byHost('10.70.0.2')['hostid'];
+	$one = $client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem', 'servers' => json_encode([['ip' => '10.70.0.1', 'roles' => ['parser']]])]));
+	check('the save names the server it would disable', $rec()->plannedRemovals($one, $rec()->current('nodel')) === [$p2 => \Zbx::$hosts[$p2]['name']]);
+	\Zbx::$calls = [];
+	$rec()->apply($one);
+	check('no delete', $noDeletes());
+	check('it is disabled and tagged role removed', (int) \Zbx::$hosts[$p2]['status'] === HOST_STATUS_NOT_MONITORED && Removed::value(\Zbx::$hosts[$p2]) === $today.' role removed');
+	check('it keeps its role groups', in_array('Parser', array_column(\Zbx::$hosts[$p2]['hostgroups'], 'name'), true));
+	$nowOne = $rec()->current('nodel');
+	check('the client has one server now', array_keys($nowOne['machines']) == [$p1] && count($nowOne['roles']['parser']) === 1);
+	check('the form shows one server', count(json_decode($state($rec())->formFor('nodel')['servers'], true)) === 1);
+	check('saving the same form again plans to remove nothing', $rec()->plannedRemovals($one, $nowOne) === []);
+	\Zbx::$calls = [];
+	$rec()->apply($one);
+	check('and does not touch the removed host again', !array_filter(\Zbx::calls('Host.update'), fn($u) => (string) $u['hostid'] === (string) $p2));
+	[, $cd] = \Modules\EpClients\Lib\ClientData::clients(Settings::all(), []);
+	$srv = \Modules\EpClients\Lib\ClientData::servers(Roles::defaults(), $cd, false);
+	check('the report widgets count one server for it', count($srv['nodel'] ?? []) === 1 && $srv['nodel'][0]['hostid'] == $p1, $srv);
+	(new Lifecycle($rec()))->disable('nodel');
+	(new Lifecycle($rec()))->enable('nodel');
+	check('disabling and enabling the client leaves the removed host off', (int) \Zbx::$hosts[$p2]['status'] === HOST_STATUS_NOT_MONITORED
+		&& (int) \Zbx::$hosts[$p1]['status'] === HOST_STATUS_MONITORED && Removed::isRemoved(\Zbx::$hosts[$p2]));
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem', 'servers' => json_encode([['ip' => '10.70.0.3', 'roles' => ['parser']]])])));
+	// Another client may not take a removed host's IP: it is still nodel's, disabled.
+	$theirs = $client($form('other', ['es_url' => '', 'servers' => json_encode([['ip' => '10.70.0.2', 'roles' => ['parser']]])]));
+	$pr = $rec()->problems($theirs, $rec()->current('other'));
+	check('another client asking for its IP is refused, naming the removed host and the tag', (bool) preg_grep('/^10\.70\.0\.2 is ".*", a host client nodel no longer uses: ElasticPro disabled it and keeps it, with its history \(elasticpro:removed '.$today.' role removed\)/', $pr), $pr);
+	$hostCount = count(\Zbx::$hosts);
+	$both = $client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem']));
+	check('listing it again is not refused', $rec()->problems($both, $rec()->current('nodel')) === []);
+	$rec()->apply($both);
+	check('listed again, the same host is taken back: monitored, untagged, no new host', count(\Zbx::$hosts) === $hostCount
+		&& (int) \Zbx::$hosts[$p2]['status'] === HOST_STATUS_MONITORED && !Removed::isRemoved(\Zbx::$hosts[$p2]) && \Zbx::byHost('10.70.0.2')['hostid'] === $p2);
+	check('it is a server of the client again', isset($rec()->current('nodel')['machines'][$p2]));
+
+	$begin('a removed host that was already off stays off when taken back');
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem'])));
+	$p2 = \Zbx::byHost('10.70.0.2')['hostid'];
+	\Zbx::$hosts[$p2]['status'] = (string) HOST_STATUS_NOT_MONITORED;
+	$rec()->apply($one);
+	check('the tag says it was already off', Removed::value(\Zbx::$hosts[$p2]) === $today.' role removed'.Removed::WAS_OFF && Removed::wasOff(\Zbx::$hosts[$p2]));
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem'])));
+	check('taken back, it is left off — an operator switched it off', (int) \Zbx::$hosts[$p2]['status'] === HOST_STATUS_NOT_MONITORED && !Removed::isRemoved(\Zbx::$hosts[$p2]));
+
+	$begin('the log archive host, when the bucket goes, is disabled and kept; back with the bucket');
+	$rec()->apply($client($nodelForm()));
+	$ulm = $rec()->current('nodel')['ulm']['hostid'];
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem'])));
+	check('disabled and tagged ULM moved', isset(\Zbx::$hosts[$ulm]) && (int) \Zbx::$hosts[$ulm]['status'] === HOST_STATUS_NOT_MONITORED
+		&& Removed::value(\Zbx::$hosts[$ulm]) === $today.' '.Removed::ULM);
+	check('the client has no log archive host in use', $rec()->current('nodel')['ulm'] === null);
+	$hostCount = count(\Zbx::$hosts);
+	$rec()->apply($client($nodelForm()));
+	check('the bucket back: the same host, monitored, untagged', count(\Zbx::$hosts) === $hostCount && $rec()->current('nodel')['ulm']['hostid'] === $ulm
+		&& (int) \Zbx::$hosts[$ulm]['status'] === HOST_STATUS_MONITORED && !Removed::isRemoved(\Zbx::$hosts[$ulm]));
+
+	$begin('a removed host is not offered to Discover');
+	$rec()->apply($client($nodelForm(['ulm_bucket' => '', 'ulm_region' => '', 'type' => 'On-Prem'])));
+	(new Lifecycle($rec()))->disable('nodel');
+	(new Lifecycle($rec()))->decommission('nodel');
+	$rec()->remove('nodel');
+	$scan = (new Discovery($spec, $rec()))->scan();
+	$offered = [];
+	foreach ($scan['proposals'] as $pp) { foreach ($pp['hosts'] ?? [] as $hh) { $offered[] = (string) $hh['hostid']; } }
+	check('none of the removed client\'s hosts is proposed', array_intersect($offered, array_map('strval', array_keys(array_filter(\Zbx::$hosts, fn($h) => Removed::isRemoved($h))))) === [], $offered);
+
+	/* ---- the DL alert routing: the account and its group are disabled and kept, never deleted ---- */
+	$begin('turning the DL routing off disables the DL account and keeps it; on again reuses it');
+	\Zbx::addMailing();
+	$dlGroup = \Zbx::groupId('acme');
+	$on = ['{$EP.ALERT.DL}' => '1', '{$EP.DL}' => 'dl@acme.example'];
+	$off = ['{$EP.ALERT.DL}' => '0', '{$EP.DL}' => 'dl@acme.example'];
+	AlertRouting::sync('acme', $dlGroup, $on, '1', false);
+	check('on: one DL user group, one DL account, one action', count(\Zbx::$usergroups) === 1 && count(\Zbx::$users) === 1 && count(\Zbx::$actions) === 1);
+	$ug = array_key_first(\Zbx::$usergroups);
+	$uid = array_key_first(\Zbx::$users);
+	$aid = array_key_first(\Zbx::$actions);
+	check('the account can be sent alerts', \Zbx::userEnabled($uid) && \Zbx::$users[$uid]['surname'] === 'cluster DL');
+	\Zbx::$calls = [];
+	$said = AlertRouting::sync('acme', $dlGroup, $off, '1', false);
+	check('off: no delete of a user, a user group or an action', $noDeletes() && !\Zbx::calls('Action.delete'), array_column(\Zbx::$calls, 0));
+	check('the action is kept, disabled', isset(\Zbx::$actions[$aid]) && (int) \Zbx::$actions[$aid]['status'] === ACTION_STATUS_DISABLED);
+	check('the user group is kept: its users disabled, no host group rights', isset(\Zbx::$usergroups[$ug])
+		&& (int) \Zbx::$usergroups[$ug]['users_status'] === GROUP_STATUS_DISABLED && \Zbx::$usergroups[$ug]['hostgroup_rights'] === []);
+	check('the DL account is kept, still in its group, and so disabled', isset(\Zbx::$users[$uid]) && !\Zbx::userEnabled($uid)
+		&& array_column(\Zbx::$users[$uid]['usrgrps'], 'usrgrpid') == [$ug]);
+	check('its surname says since when', \Zbx::$users[$uid]['surname'] === 'cluster DL (disabled '.$today.': DL routing removed)');
+	check('the notice says each is kept and how to delete by hand', count(preg_grep('/disabled and kept|is kept, its users disabled/', $said)) === 3, $said);
+	\Zbx::$wrote = [];
+	AlertRouting::sync('acme', $dlGroup, $off, '1', false);
+	check('off again: nothing is written', \Zbx::$wrote === [], \Zbx::$wrote);
+	AlertRouting::sync('acme', $dlGroup, $on, '1', false);
+	check('on again: the same three, no second set', array_keys(\Zbx::$usergroups) == [$ug] && array_keys(\Zbx::$users) == [$uid] && array_keys(\Zbx::$actions) == [$aid]);
+	check('the account is enabled, its surname back', \Zbx::userEnabled($uid) && \Zbx::$users[$uid]['surname'] === 'cluster DL');
+	check('the group has its rights back, the action is enabled', (int) \Zbx::$usergroups[$ug]['users_status'] === GROUP_STATUS_ENABLED
+		&& \Zbx::$usergroups[$ug]['hostgroup_rights'] === [['id' => $dlGroup, 'permission' => PERM_READ]] && (int) \Zbx::$actions[$aid]['status'] === ACTION_STATUS_ENABLED);
+	// Its own group deleted by hand in Zabbix: the account goes into a group whose users are disabled —
+	// never another client's kept DL group (older, so first by id), which would enable it with that client.
+	$otherKept = \Zbx::addUserGroup('ElasticPro: other', GROUP_STATUS_DISABLED);
+	$disabledGroup = \Zbx::addUserGroup('Disabled', GROUP_STATUS_DISABLED);
+	unset(\Zbx::$usergroups[$ug]);
+	\Zbx::$users[$uid]['usrgrps'] = [];
+	AlertRouting::sync('acme', $dlGroup, $off, '1', false);
+	check('with no group of its own, it is put in the Disabled group and so disabled', !\Zbx::userEnabled($uid)
+		&& in_array($disabledGroup, array_column(\Zbx::$users[$uid]['usrgrps'], 'usrgrpid'), true) && isset(\Zbx::$users[$uid]));
+	check('and not in another client\'s kept DL group', !in_array($otherKept, array_column(\Zbx::$users[$uid]['usrgrps'], 'usrgrpid'), true));
 
 	/* ---------------- tidy up ---------------- */
 	foreach (glob($dir.'/backups/*.json') ?: [] as $f) { unlink($f); }

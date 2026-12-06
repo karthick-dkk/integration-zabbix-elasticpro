@@ -5,6 +5,8 @@ namespace Modules\EpClients\Lib;
 use API;
 use Exception;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * Discover existing hosts: find the Elasticsearch clusters and their role hosts Zabbix already
  * holds, propose each as a client, and — after an admin ticks and confirms — adopt them through
@@ -341,6 +343,11 @@ final class Discovery {
 			'hostids' => array_keys($ids), 'selectHostGroups' => ['groupid', 'name'], 'selectParentTemplates' => ['templateid', 'host'],
 			'selectInterfaces' => ['interfaceid', 'ip', 'dns', 'type', 'main'], 'selectTags' => ['tag', 'value'],
 			'selectMacros' => ['macro', 'type'], 'preservekeys' => true]) ?: [];
+		// A host the page removed and keeps (Removed) is not proposed again: adding its client again takes it back.
+		$hosts = Removed::inUse($hosts);
+		if (!$hosts) {
+			return $none;
+		}
 		$values = [];
 		foreach (API::UserMacro()->get(['output' => ['hostid', 'macro', 'value', 'type'], 'hostids' => array_keys($hosts),
 				'filter' => ['macro' => array_merge(self::VALUE_MACROS, self::requestedMacros($this->roles), ['{$ELASTICSEARCH.PASSWORD}', '{$ES.APIKEY}'])]]) ?: [] as $m) {
@@ -963,9 +970,9 @@ final class Discovery {
 		}
 		$out['now'] = $now;
 		$out['blockers'] = array_merge($out['blockers'], $this->rec->problems($client, $now));
-		$deletes = $this->rec->plannedDeletes($client, $now);
-		if ($deletes) {
-			$out['blockers'][] = _s('Adopting would delete %1$s: open the client\'s page for that — this page never deletes.', implode(', ', $deletes));
+		$removals = $this->rec->plannedRemovals($client, $now);
+		if ($removals) {
+			$out['blockers'][] = _s('Adopting would disable %1$s: open the client\'s page for that — this page never disables or deletes a host.', implode(', ', $removals));
 		}
 		if ($refusals !== null) {
 			$out['blockers'] = array_merge($out['blockers'], $refusals($this->needs($client, $now, $out)));

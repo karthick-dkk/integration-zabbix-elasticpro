@@ -5,6 +5,8 @@ namespace Modules\EpClients\Lib;
 use API;
 use Exception;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * Reads uploaded files against Zabbix: what is new, what would change and how, what is
  * unchanged, what is wrong — and what overlaps something else.
@@ -249,7 +251,8 @@ class Importer {
 		}
 		foreach ($old['servers'] as $ip => $s) {
 			if (!isset($client['servers'][$ip]) && isset($byIp[$ip])) {
-				$hosts[] = ['change' => Reconciler::isManaged($byIp[$ip]) ? 'delete' : 'leave', 'roles' => $this->roleLabels($s['roles']), 'ip' => $ip, 'host' => $byIp[$ip]['name']];
+				// Removed, never deleted: disabled and kept with its history (Removed).
+				$hosts[] = ['change' => Reconciler::isManaged($byIp[$ip]) ? 'disable' : 'leave', 'roles' => $this->roleLabels($s['roles']), 'ip' => $ip, 'host' => $byIp[$ip]['name']];
 			}
 		}
 		return ['fields' => $fields, 'hosts' => $hosts];
@@ -272,7 +275,7 @@ class Importer {
 			$ifs = API::HostInterface()->get(['output' => ['hostid', 'ip'], 'filter' => ['ip' => array_keys($ips)]]);
 			$hostids = array_unique(array_column($ifs, 'hostid'));
 			$hosts = $hostids ? API::Host()->get(['output' => ['hostid', 'name'], 'hostids' => $hostids,
-				'selectHostGroups' => ['name'], 'preservekeys' => true]) : [];
+				'selectHostGroups' => ['name'], 'selectTags' => ['tag', 'value'], 'preservekeys' => true]) : [];
 			foreach ($ifs as $if) {
 				$h = $hosts[$if['hostid']] ?? null;
 				if ($h === null) {
@@ -281,6 +284,12 @@ class Importer {
 				$owner = $ips[$if['ip']];
 				$groups = array_column($h['hostgroups'], 'name');
 				if (in_array($owner, $groups, true)) {
+					continue;
+				}
+				// A host ElasticPro removed (disabled, kept) is nobody's to take on: as Reconciler::problems() says.
+				if (Removed::isRemoved($h)) {
+					$plan['errors'][] = _s('%1$s: %2$s is "%3$s", a host ElasticPro disabled and keeps, with its history (elasticpro:removed %4$s). An IP belongs to one client only: delete that host in Data collection → Hosts by hand, or give the IP back to its client.',
+						$owner, $if['ip'], $h['name'], Removed::value($h));
 					continue;
 				}
 				$other = array_values(array_intersect($groups, array_keys($existing)));

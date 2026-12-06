@@ -24,7 +24,7 @@ foreach ($data['backups'] as $b) {
 		->addItem((new CSubmit('restore', _('Restore')))->addClass('btn-link')->onClick('return confirm('.json_encode(!empty($b['partial'])
 			? _s('Restore the partial backup of %1$s (%2$s)? Only the clients in it go back to how they were then: settings and servers; the roles too. Every other client is left alone. Hosts deleted since are created again — their history cannot come back. A backup of the present is taken first, so this can be undone.',
 				date('d M H:i', $b['taken']), $b['scope_label'])
-			: _s('Restore the backup of %1$s? Every client goes back to how it was then: settings, servers and roles. Clients added since are removed (only hosts this page made). Hosts deleted since are created again — their history cannot come back. A backup of the present is taken first, so this can be undone.',
+			: _s('Restore the backup of %1$s? Every client goes back to how it was then: settings, servers and roles. Clients added since are removed (only hosts this page made: disabled and kept, with their history). Hosts deleted since are created again — their history cannot come back. A backup of the present is taken first, so this can be undone.',
 				date('d M H:i', $b['taken']))).');'));
 	$clients_cell = !empty($b['partial'])
 		? [$b['clients'], ' ', (new CSpan($b['scope_label']))->addClass('ep-partial')

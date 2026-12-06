@@ -1,7 +1,7 @@
 /*
  * The Maintenance and Delete-for-good dialogs (ClientActions::dialogs), for whichever page draws
  * them. A button with data-open-maint="<client>" opens Maintenance for that client; with an empty
- * value, for the ticked ones — the list passes ticked(). data-open-delete="<client>" opens Delete.
+ * value, for the ticked ones — the list passes ticked(). data-open-delete="<client>" opens Remove client.
  */
 window.EpDialogs = {
   init(root, ticked) {
@@ -23,8 +23,8 @@ window.EpDialogs = {
       if (!maint.querySelector('#m-at').checked) maint.querySelector('#m-start').value = '';
     });
 
-    // Delete for good: enabled only once the name is typed.
-    // Not on an operator's page, who may not delete.
+    // Remove client: enabled only once the name is typed.
+    // Not on an operator's page, who may not remove a client.
     const del = root.querySelector('#ep-delete');
     if (del) root.querySelectorAll('[data-open-delete]').forEach((b) => b.addEventListener('click', () => {
       del.querySelector('#d-client').value = b.dataset.openDelete;

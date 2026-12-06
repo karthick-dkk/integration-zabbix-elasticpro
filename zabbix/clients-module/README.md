@@ -18,20 +18,45 @@ cluster DL and contract end date), **Elasticsearch** (URL, user, password, monit
 | **Monitored by** | The Zabbix server, a proxy or a proxy group — every host of the client except the master is monitored through it. Or **Windows jump host (SSH), no proxy**: see below. |
 | **Requested capacity** | Per role; rows appear for the roles the servers have ("+ Request another role" for capacity not built yet). A family's total adds up the roles that count in it. |
 | **Discover clusters** | For clusters made by hand before this page: see [Discover existing hosts](#discover-existing-hosts). Their hosts are **kept** — history, passwords, host names — and only what is missing is added. |
-| **Edit** | Change anything. Changing a server's roles renames it and moves it between role and family groups; removing a server deletes its host **only if this page made it**. |
+| **Edit** | Change anything. Changing a server's roles renames it and moves it between role and family groups; removing a server **disables** its host — only if this page made it — and keeps it with its history (see [Nothing is ever deleted](#nothing-is-ever-deleted)). |
 | **Clone** | A new client started from an existing one: roles, requested capacity, purchase and settings (monitored by, jump host, region) copied; name, ES URL, password, API key, contacts, archive bucket and servers left empty. |
 | **Alerts** | "Email this client's problems to the cluster DL": see below. |
 | **Weekly report** | "Mail a PDF … to the cluster DL every Monday": see below. |
 | **Test connection** | On a saved client: asks Zabbix to run the cluster check (HTTP, or SSH through the jump host) and each server's agent check now, and shows what they found. |
-| **Delete for good** | Only for a decommissioned client, and only after its name is typed. Deletes the hosts this page made, with their history. Hosts made by hand and host groups stay. |
+| **Remove client** | Only for a decommissioned client, and only after its name is typed. **Disables** the hosts this page made and keeps them, with their history, tagged `elasticpro:removed`; the client leaves the list. Hosts made by hand and host groups stay as they are. Adding the client again (same name) takes its hosts back. Called *Delete for good* before 2.1.22, when it deleted them. |
 | **Remove only in ElasticPro** | On the client's page, any status, for whoever may edit, name typed to confirm. The client leaves Cluster Management and the reports: its master host is unlinked from the master template (plain unlink; items and history stay) and loses its `{$EP.*}`, `{$EVP.*}`, `{$GRP.CLIENT}`, `{$ES.*}` and `{$ULM.*}` macros, and the page's records of it (registry, last change) go; the history entry and a backup stay. No host is disabled, deleted or moved, and monitoring continues. Its dashboard and weekly report, alert action and DL user group, and maintenance periods stay in Zabbix. |
 
 A server joins the group of each of its roles and of each family they count in (a single node
 joins ESNodes, Parsers, Forwarders and Engines), so a shared server counts once per family and in
 full for each role. Hosts the page makes carry `managed-by: elasticpro-clients`; nothing without
-it is ever deleted. Several hosts on one IP (made before servers could hold several roles) are
-shown on the edit page with a **merge** box: ticked, the first host is kept with its history and
-the others deleted, after a backup. Nothing is merged without it.
+it is ever disabled by the page, and nothing at all is ever deleted. Several hosts on one IP (made
+before servers could hold several roles) are shown on the edit page with a **merge** box: ticked,
+the first host is kept in use with its history and the others disabled and kept, after a backup.
+Nothing is merged without it.
+
+### Nothing is ever deleted
+
+ElasticPro never deletes a host, a user or a user group in Zabbix (since 2.1.22; the owner's
+rule). Where the page used to delete a host it made — **Remove client**, a server taken off the
+list or whose roles are gone, a twin merged away, the log archive host when the S3 bucket goes —
+it now:
+
+- sets the host to **Not monitored** (status 1): no data collected, no problem raised;
+- adds the tag **`elasticpro:removed`** = `<YYYY-MM-DD> <reason>`, the reason one of
+  `client removed`, `role removed`, `merged`, `ULM moved` (and `; was already not monitored` when
+  an operator had switched it off before), keeping every other tag;
+- leaves it in its host groups, with its templates, macros and all of its history.
+
+Every preview says so — "disabled — history kept; delete it in Zabbix by hand if you want it
+gone" — and deleting is a person's job in *Data collection → Hosts*. A removed host is not one of
+the client's any more: the Clients page, its counts, the report widgets (Client resources,
+capacity, overview, Top hosts, Volume report), Discover, the default credential's *Used by* and
+enabling a disabled client all leave it out. A later save that wants it again — the client added
+again under the same name; a server listed again by its IP; the bucket set again — **takes it
+back**: monitored again (unless it was off before it was removed, or the client is not active),
+the tag dropped, the same host with its history; no second host is made. Another client may not
+take its IP while it is kept: the save says whose it was and that it is to be deleted by hand.
+The DL alert routing's user and user group are kept too: see [below](#alerts-and-the-weekly-report-to-the-cluster-dl).
 
 **Host inventory.** `inv:` tags also belong to the separate Host Inventory module
 (github.com/karthick-dkk/zabbix-host-inventory): this page writes the server attributes it is given
@@ -65,7 +90,7 @@ accepted by the same upload (servers.csv's `name` column is the Host name), and 
 Every row is checked first; one error — a bad field, a client twice, an IP under two clients — and
 nothing is applied. New clients are added straight away, after a backup. Changes to existing
 clients are listed field by field and server by server (roles before → after) and wait for a
-tick; a change that deletes a host is never ticked for you. Overlaps (an IP another host already
+tick; a change that disables a host (removes it, keeping it) is never ticked for you. Overlaps (an IP another host already
 has, an ES URL two clients share) are warnings; a new client with one waits for a tick too. After
 applying, each client is read back from Zabbix and compared with the file.
 
@@ -154,7 +179,7 @@ rows and names every template that will be linked.
 group, and the same `Reconciler::apply()` every save uses — it makes `<client>-Master`, links the
 templates, puts the role hosts in their role and family groups and tags them. A host made by hand
 is adopted, never recreated, and does not get `managed-by: elasticpro-clients` (only hosts this
-page made do, and only those are ever deleted). Nothing is deleted, unlinked with clear or renamed.
+page made do, and only those are ever disabled by it). Nothing is deleted, unlinked with clear or renamed.
 A client something stops is skipped with the reason; the others go on. The scan is kept for the
 session; **Rescan** reads Zabbix again.
 
@@ -249,7 +274,7 @@ still owns the hosts and host groups; operators since 2.1.13):
 |---|---|---|
 | Super admin | (not asked) | everything |
 | Admin or User | `admin`, not blocked or locked, signed answer over https with verification, a loopback core or a `trusted_plain_hosts` host | everything but Backups and Re-create — within their Zabbix rights (below) |
-| Admin or User | `operator`, the same conditions | adds, edits, clones, disables, enables and sets maintenance on clients; not Decommission, Restore, Delete for good, Remove only in ElasticPro, Discover, Import / export, Roles, Settings or the master template (since 2.1.14 the page offers none of their buttons or links) |
+| Admin or User | `operator`, the same conditions | adds, edits, clones, disables, enables and sets maintenance on clients; not Decommission, Restore, Remove client, Remove only in ElasticPro, Discover, Import / export, Roles, Settings or the master template (since 2.1.14 the page offers none of their buttons or links) |
 | Admin | `user`, `guest`, blocked or locked | reads |
 | Admin or User | never seen them sign in (`role: null`) | as what ElasticPro's role map (its Accounts page) would make them at a first sign-in (`zabbix_role` in the answer) — under the shipped map a Zabbix Admin is an operator, a Zabbix User a user |
 | Admin | could not be asked | reads, and the page says *"ElasticPro could not be asked who may edit; only Super admins can edit until it answers."* (the reason goes to the server log) |
@@ -301,7 +326,7 @@ admin's list and client pages compare with the register or record a client in it
 
 **Zabbix rights still apply.** Someone who is not a Super admin writes to Zabbix as themself, and
 Zabbix keeps some steps for Super admins whatever their groups say. So before any change — save,
-import, status, delete, remove from ElasticPro, roles, writing the master template (and, for the
+import, status, remove client, remove from ElasticPro, roles, writing the master template (and, for the
 record, re-create and restore, which only Super admins reach) — the page works out what the change needs and asks Zabbix about this user's rights
 (`hostgroup.get`/`host.get`/`templategroup.get` with `editable`). If any step is out of reach it
 refuses **before anything is written**, naming the step:
@@ -334,8 +359,22 @@ The page keeps, per client: a user group **ElasticPro: <client>** (read on the c
 frontend access), a user **ep-dl-<client>** whose one Email media is the DL (a password nobody
 knows), a trigger action **ElasticPro: <client>**, and for the report the dashboard and a Zabbix
 scheduled report **ElasticPro: <client> weekly**. They follow every change — made, updated, and
-removed when unticked, decommissioned or deleted (the dashboard only while it holds nothing but
-the page's widgets).
+turned off when unticked or decommissioned. Turning the alerts off deletes nothing:
+
+- the trigger action is **disabled** and kept (status Disabled), not deleted;
+- the user group is kept, its **users disabled** (`users_status` = Disabled — how Zabbix 7.0
+  disables a user: one in any disabled group cannot sign in and is sent nothing) and its host
+  group rights taken away;
+- the DL account is kept, still in that group and so disabled; its surname reads
+  `cluster DL (disabled <YYYY-MM-DD>: DL routing removed)` (a Zabbix user has no tags). Should its
+  own group have been deleted by hand, it is put in a group whose users are disabled — the stock
+  **Disabled** group — beside its other groups.
+
+Delete them in Zabbix by hand if you want them gone. Turning the alerts (or the report) on again
+reuses the same group, account and action — enabled, rights and surname given back — and never
+makes a second set. The weekly report's scheduled report and dashboard are still removed when the
+report is turned off (the dashboard only while it holds nothing but the page's widgets): neither
+is a host or a user.
 
 Zabbix needs an active **Email** media type (Alerts → Media types); without one the save says so.
 The weekly report also needs Zabbix's web service and report writers

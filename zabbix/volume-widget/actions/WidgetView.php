@@ -3,7 +3,7 @@
 namespace Modules\EpVolume\Actions;
 
 foreach (['Store', 'Settings', 'Roles', 'ColumnSettings', 'ClientData', 'Bars', 'Forecast', 'Columns', 'ColumnMath', 'ColumnReader', 'ColumnCell', 'ColumnReport',
-		'TableOptions', 'KeyGenerations'] as $lib) {
+		'TableOptions', 'KeyGenerations', 'Removed'] as $lib) {
 	require_once __DIR__.'/../lib/'.$lib.'.php';
 }
 foreach (['CWidgetFieldStrings', 'CWidgetFieldOptionalNumber', 'CWidgetFieldColumns', 'TableFields', 'Catalogue', 'WidgetForm'] as $inc) {
@@ -15,7 +15,7 @@ use API,
 	CControllerResponseData,
 	CCsrfTokenHelper;
 use Modules\EpVolume\Includes\{Catalogue, WidgetForm};
-use Modules\EpVolume\Lib\{Bars, ClientData, KeyGenerations, ColumnCell, ColumnReader, ColumnReport, ColumnSettings, Columns, Roles, Settings, Store, TableOptions};
+use Modules\EpVolume\Lib\{Bars, ClientData, KeyGenerations, ColumnCell, ColumnReader, ColumnReport, ColumnSettings, Columns, Removed, Roles, Settings, Store, TableOptions};
 
 /**
  * The Volume report's client plan: one row per cluster host.
@@ -103,7 +103,8 @@ class WidgetView extends CControllerDashboardWidgetView {
 		if ($f['groupids'] ?? []) {
 			$options['groupids'] = getSubGroups($f['groupids']);
 		}
-		$hosts = API::Host()->get($options) ?: [];
+		// A cluster host ElasticPro removed is kept, disabled and tagged: it is no row of the report.
+		$hosts = Removed::inUse(API::Host()->get($options) ?: []);
 
 		// The thresholds the template's triggers use, per host where a host overrides them.
 		$macros = [];

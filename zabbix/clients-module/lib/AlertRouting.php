@@ -7,24 +7,30 @@ use Exception;
 
 /**
  * A client's problems by email to its cluster DL, and only its own. Three Zabbix objects, all
- * named after the client and made and removed by the page:
+ * named after the client, made by the page and never deleted by it:
  *   - user group "ElasticPro: <client>": read on the client's host group, no frontend access;
  *   - user "ep-dl-<client>": no password anyone knows, one Email media — the DL;
  *   - trigger action "ElasticPro: <client>": problems on the client's host group to that group,
  *     recovery to whoever was told. Paused while the problem is suppressed, so a maintenance
  *     silences it.
- * On when the client asks for it ({$EP.ALERT.DL} = 1) and has a DL; removed when the client's own
- * macros say so, and when it is decommissioned.
+ * On when the client asks for it ({$EP.ALERT.DL} = 1) and has a DL; turned off when the client's
+ * own macros say so, and when it is decommissioned. Turning it off deletes nothing — ElasticPro
+ * never deletes a user or a user group, and keeps the action for symmetry: the action is set to
+ * Disabled; the user group stays with its users disabled (users_status = Disabled, Zabbix 7.0's
+ * way of disabling a user: a user in any disabled group cannot sign in and is sent nothing) and
+ * no host group rights; the DL account stays a member of it, so it is disabled, and its surname
+ * says since when (users have no tags or description). Turning it on again takes the same three
+ * back — enabled, rights given back, surname restored — and never makes a second set.
  *
  * Removal needs the macros to say it, never merely to be silent. sync() therefore does nothing at
- * all — no create, no update, no delete — when it cannot see the client's host group or when the
+ * all — no create, no update, nothing turned off — when it cannot see the client's host group or when the
  * client's settings are of the generation this page reads but does not write; unsafe() names the
  * data that went with reading those two silences as "wants no alerting". One consequence is worth
- * knowing: a client that really has been deleted reaches sync() with no host group, so its user
+ * knowing: a client that really has been removed reaches sync() with no host group, so its user
  * group, DL account, trigger action, weekly report and dashboard are now left behind and named in
  * the notice for an operator to remove by hand. That is the cheaper of the two mistakes — a
  * leftover can be deleted, a deleted trigger action with its escalation steps cannot be rebuilt —
- * but it is not free: deleting a client for good leaves its host group standing, so a host someone
+ * but it is not free: removing a client leaves its host group standing, so a host someone
  * made there by hand can still raise a problem that this action emails to the DL of a client that
  * is gone. Remove the objects by hand, or empty the host group. Base::noteChange() passes no host
  * group for a client it has just removed, which is indistinguishable here from a client whose
@@ -207,6 +213,8 @@ class AlertRouting {
 			'usergroup' => [
 				'name' => self::NAME_PREFIX.$client,
 				'gui_access' => GROUP_GUI_ACCESS_DISABLED,
+				// Enabled: a group turned off when the routing was (disableAccounts) is turned on again.
+				'users_status' => GROUP_STATUS_ENABLED,
 				'hostgroup_rights' => [['id' => $groupid, 'permission' => PERM_READ]]
 			],
 			'media' => [['mediatypeid' => $mediatypeid, 'sendto' => [$dl], 'active' => MEDIA_STATUS_ACTIVE,
@@ -249,12 +257,12 @@ class AlertRouting {
 		$macros = self::canonical($macros);
 		$name = self::NAME_PREFIX.$client;
 		$done = self::syncReport($client, $groupid, $macros, $owner, false, '', $legacy_settings);
-		[$group, $about_group] = self::find(API::UserGroup()->get(['output' => ['usrgrpid', 'name'],
-			'filter' => ['name' => self::names($client)]]), 'name', $name, _('DL user group'));
-		[$user, $about_user] = self::find(API::User()->get(['output' => ['userid', 'username'],
-			'filter' => ['username' => self::userNames($client)], 'selectMedias' => ['mediaid']]),
+		[$group, $about_group] = self::find(API::UserGroup()->get(['output' => ['usrgrpid', 'name', 'users_status'],
+			'selectHostGroupRights' => ['id', 'permission'], 'filter' => ['name' => self::names($client)]]), 'name', $name, _('DL user group'));
+		[$user, $about_user] = self::find(API::User()->get(['output' => ['userid', 'username', 'surname'],
+			'filter' => ['username' => self::userNames($client)], 'selectMedias' => ['mediaid'], 'selectUsrgrps' => ['usrgrpid']]),
 			'username', self::userName($client), _('DL account'));
-		[$action, $about_action] = self::find(API::Action()->get(['output' => ['actionid', 'name'],
+		[$action, $about_action] = self::find(API::Action()->get(['output' => ['actionid', 'name', 'status'],
 			'filter' => ['name' => self::names($client)]]), 'name', $name, _('DL trigger action'));
 		// Only what the macros positively say, now. The missing host group used to be folded in
 		// here as `&& $groupid !== null`, which turned "this page cannot see the client's group"
@@ -268,14 +276,15 @@ class AlertRouting {
 			$done = array_merge($done, $about_group, $about_user, $about_action);
 		}
 
-		if (!$alerts && $action) {
-			self::api(API::Action()->delete([$action['actionid']]), _('remove the DL alert routing'));
-			$done[] = _('Problems are no longer emailed to the cluster DL.');
+		// Turned off, never deleted: the action disabled, the DL user group and account kept and
+		// disabled. Each is written only when it is not that way already, so a save that changes
+		// nothing here writes nothing (and asks nothing of a non-Super admin's rights).
+		if (!$alerts && $action && (int) ($action['status'] ?? ACTION_STATUS_ENABLED) !== ACTION_STATUS_DISABLED) {
+			self::api(API::Action()->update(['actionid' => $action['actionid'], 'status' => ACTION_STATUS_DISABLED]), _('turn off the DL alert routing'));
+			$done[] = _s('Problems are no longer emailed to the cluster DL: the trigger action "%1$s" is disabled and kept.', (string) $action['name']);
 		}
 		if (!$alerts && !$report) {
-			if ($user) { self::api(API::User()->delete([$user['userid']]), _('remove the DL account')); }
-			if ($group) { self::api(API::UserGroup()->delete([$group['usrgrpid']]), _('remove the DL user group')); }
-			return $done;
+			return array_merge($done, self::disableAccounts($client, $group, $user));
 		}
 
 		$email = API::MediaType()->get(['output' => ['mediatypeid'], 'filter' => ['type' => MEDIA_TYPE_EMAIL, 'status' => MEDIA_TYPE_STATUS_ACTIVE]])[0] ?? null;
@@ -296,15 +305,17 @@ class AlertRouting {
 			// An account found under its former name is renamed by this same update, which keeps its
 			// userid: the media and the group it is in are the account's, not the name's.
 			$rename = $user['username'] !== self::userName($client) ? ['username' => self::userName($client)] : [];
+			// usrgrps is the whole list: the account is in its own group only, which also takes it out
+			// of a disabled group it was put in while its own was missing. Its surname comes back.
 			self::api(API::User()->update(['userid' => $user['userid'], 'usrgrps' => [['usrgrpid' => $gid]],
-				'medias' => $p['media']] + $rename), _('update the DL user'));
+				'medias' => $p['media'], 'surname' => self::SURNAME] + $rename), _('update the DL user'));
 		}
 		else {
 			$role = API::Role()->get(['output' => ['roleid'], 'filter' => ['type' => USER_TYPE_ZABBIX_USER], 'sortfield' => 'roleid', 'limit' => 1])[0] ?? null;
 			if ($role === null) {
 				throw new Exception(_('Problems cannot be emailed: Zabbix has no User role for the DL\'s account.'));
 			}
-			self::api(API::User()->create(['username' => self::userName($client), 'name' => $client, 'surname' => 'cluster DL',
+			self::api(API::User()->create(['username' => self::userName($client), 'name' => $client, 'surname' => self::SURNAME,
 				'passwd' => 'Ep!'.bin2hex(random_bytes(16)).'Zz9', 'roleid' => $role['roleid'],
 				'usrgrps' => [['usrgrpid' => $gid]], 'medias' => $p['media']]), _('create the DL user'));
 		}
@@ -325,11 +336,56 @@ class AlertRouting {
 		return $done;
 	}
 
+	/** The DL account's surname while it is in use. */
+	public const SURNAME = 'cluster DL';
+
+	/**
+	 * Turn the DL user group and DL account off and keep them: the group's users disabled and its
+	 * host group rights taken away, the account (a member of it) disabled with it and its surname
+	 * saying so. Nothing is deleted. A group or account already that way is not written again.
+	 *
+	 * The account is disabled through its group, the way Zabbix 7.0 disables a user. Should its own
+	 * group be gone (deleted by hand), it is put in a user group whose users are disabled — "Disabled"
+	 * on a stock install, else the first such group that is not another client's kept DL group —
+	 * beside the groups it is in.
+	 */
+	private static function disableAccounts(string $client, ?array $group, ?array $user): array {
+		$said = [];
+		if ($group !== null && ((int) ($group['users_status'] ?? GROUP_STATUS_ENABLED) !== GROUP_STATUS_DISABLED || !empty($group['hostgroup_rights']))) {
+			self::api(API::UserGroup()->update(['usrgrpid' => $group['usrgrpid'], 'users_status' => GROUP_STATUS_DISABLED, 'hostgroup_rights' => []]),
+				_('disable the DL user group'));
+			$said[] = _s('The DL user group "%1$s" is kept, its users disabled and its host group rights taken away; delete it in Zabbix by hand if you want it gone.', (string) $group['name']);
+		}
+		if ($user === null || strpos((string) ($user['surname'] ?? ''), self::SURNAME.' (disabled') === 0) {
+			return $said;
+		}
+		$update = ['userid' => $user['userid'], 'surname' => self::SURNAME.' (disabled '.date('Y-m-d').': DL routing removed)'];
+		$in = array_map('strval', array_column($user['usrgrps'] ?? [], 'usrgrpid'));
+		if ($group === null || !in_array((string) $group['usrgrpid'], $in, true)) {
+			// Never another client's kept DL group: turning that client's routing on again would
+			// enable this account with it, and with that client's rights.
+			$groups = array_values(array_filter(API::UserGroup()->get(['output' => ['usrgrpid', 'name'],
+				'filter' => ['users_status' => GROUP_STATUS_DISABLED], 'sortfield' => 'usrgrpid']) ?: [],
+				fn($g) => strncmp((string) $g['name'], self::NAME_PREFIX, strlen(self::NAME_PREFIX)) !== 0
+					&& strncmp((string) $g['name'], self::LEGACY_NAME_PREFIX, strlen(self::LEGACY_NAME_PREFIX)) !== 0));
+			$stock = array_values(array_filter($groups, fn($g) => $g['name'] === 'Disabled'));
+			$off = $stock[0] ?? $groups[0] ?? null;
+			if ($off === null) {
+				$said[] = _s('The DL account "%1$s" could not be disabled: it is in no group of its own, and Zabbix has no user group whose users are disabled. Disable it by hand in Users → Users.', (string) $user['username']);
+				return $said;
+			}
+			$update['usrgrps'] = array_map(fn($id) => ['usrgrpid' => $id], array_values(array_unique(array_merge($in, [(string) $off['usrgrpid']]))));
+		}
+		self::api(API::User()->update($update), _('disable the DL account'));
+		$said[] = _s('The DL account "%1$s" is disabled and kept; delete it in Zabbix by hand if you want it gone.', (string) $user['username']);
+		return $said;
+	}
+
 	/**
 	 * Whether sync() would write the client's DL user group or DL account — steps Zabbix keeps for
-	 * Super admins (usergroup.create/update/delete, user.create/update/delete of another user).
-	 * It does whenever routing or the report is wanted afterwards (the group is brought up to
-	 * date on every save) and when either was wanted before (turning both off deletes them),
+	 * Super admins (usergroup.create/update, user.create/update of another user). It does whenever
+	 * routing or the report is wanted afterwards (the group is brought up to date on every save)
+	 * and when either was wanted before (turning both off disables them),
 	 * unless unsafe() would leave everything alone. WriteCheck asks this before a save by
 	 * anyone else, so the save is refused before anything changes rather than half done.
 	 *

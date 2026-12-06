@@ -5,6 +5,8 @@ namespace Modules\EpClients\Lib;
 use API;
 use Exception;
 
+require_once __DIR__.'/Removed.php';
+
 /**
  * One Elasticsearch credential for every cluster, with a per-cluster override.
  *
@@ -83,8 +85,9 @@ final class DefaultCredential {
 	 */
 	public static function usage(): array {
 		$tpl = API::Template()->get(['output' => ['templateid'], 'filter' => ['host' => Reconciler::clusterHostTemplates()]]) ?: [];
-		$hosts = $tpl ? (API::Host()->get(['output' => ['hostid', 'host'], 'templateids' => array_column($tpl, 'templateid'),
-			'selectMacros' => ['macro', 'type'], 'selectParentTemplates' => ['templateid', 'host']]) ?: []) : [];
+		// A cluster host ElasticPro removed (kept, disabled, tagged) uses no credential: not counted.
+		$hosts = $tpl ? array_values(Removed::inUse(API::Host()->get(['output' => ['hostid', 'host'], 'templateids' => array_column($tpl, 'templateid'),
+			'selectMacros' => ['macro', 'type'], 'selectParentTemplates' => ['templateid', 'host'], 'selectTags' => ['tag', 'value']]) ?: [])) : [];
 		$tm = self::templateMacros(array_merge([], ...array_map(fn($h) => array_column($h['parentTemplates'] ?? [], 'templateid'), $hosts)));
 		$set = self::current()['password'];
 		$out = ['clusters' => count($hosts), 'default' => 0, 'override' => 0, 'template' => 0, 'none' => 0, 'hidden_by' => [], 'override_names' => []];
